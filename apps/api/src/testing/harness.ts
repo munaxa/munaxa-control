@@ -8,6 +8,7 @@ import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 
 import { AppModule } from '../app.module';
+import type { CredentialDelivery } from '../catalogue/credential-delivery';
 import { loadEnvironment, type Environment } from '../config/environment';
 import type { Clock } from '../core/clock';
 import { ControlPermission } from '../auth/permissions';
@@ -72,6 +73,7 @@ export interface Harness {
 
 export async function startHarness(
   overrides: Readonly<Record<string, string>> = {},
+  options: { readonly credentialDelivery?: CredentialDelivery } = {},
 ): Promise<Harness> {
   const url = process.env['TEST_DATABASE_URL'];
   const ownerUrl = process.env['TEST_DATABASE_MIGRATION_URL'];
@@ -150,7 +152,9 @@ export async function startHarness(
   };
 
   const module = await Test.createTestingModule({
-    imports: [AppModule.with(environment, clock, undefined, accessKeys)],
+    imports: [
+      AppModule.with(environment, clock, undefined, accessKeys, options.credentialDelivery),
+    ],
   }).compile();
   const app = module.createNestApplication({ logger: false });
   configureApplication(app, environment);

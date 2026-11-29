@@ -150,13 +150,22 @@ export const createDeployment = action(async (data, key) => {
 
 export const issueCredential = action(async (data, key) => {
   const deploymentId = required(data, 'deploymentId');
-  const issued = await apiSend<{ token: string }>(
+  const issued = await apiSend<
+    | { token: string; delivered?: undefined }
+    | { delivered: { secretName: string; versionId: string } }
+  >(
     'POST',
     `/admin/deployments/${deploymentId}/credentials`,
     { label: required(data, 'label') },
     key,
   );
   revalidatePath('/deployments');
+  if (issued.delivered !== undefined) {
+    // Written straight to the deployment's AWS secret; nobody sees or copies it.
+    return {
+      message: `Credential stored in AWS secret ${issued.delivered.secretName} (version ${issued.delivered.versionId.slice(0, 8)}). The product uses it from its next start. Revoke the old credential once it does.`,
+    };
+  }
   return {
     message: 'Copy this credential now. It is not stored and cannot be shown again.',
     secret: issued.token,

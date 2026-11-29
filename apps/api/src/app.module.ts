@@ -11,6 +11,12 @@ import {
 } from './auth/cloudflare-access';
 import { CatalogueController } from './catalogue/catalogue.controller';
 import { CatalogueService } from './catalogue/catalogue.service';
+import {
+  CREDENTIAL_DELIVERY,
+  noDelivery,
+  secretsManagerDelivery,
+  type CredentialDelivery,
+} from './catalogue/credential-delivery';
 import { ENVIRONMENT, type Environment } from './config/environment';
 import { CLOCK, systemClock, type Clock } from './core/clock';
 import { ProblemFilter } from './core/errors';
@@ -41,7 +47,9 @@ import { UsageService } from './usage/usage.service';
  * The composition root. The environment and the clock are given, not read, so a test builds the
  * same application against its own database, keys and time. The licence signer is built from the
  * environment unless one is given (a test standing in for AWS KMS), and Cloudflare Access's keys are
- * read from its team domain unless a reader is given (a test standing in for Cloudflare).
+ * read from its team domain unless a reader is given (a test standing in for Cloudflare). Issued
+ * credentials are delivered to AWS Secrets Manager only for the deployments the environment names
+ * (`CONTROL_CREDENTIAL_DELIVERY`), unless a delivery is given (a test standing in for AWS).
  *
  * Two global guards, in order: the rate limiter (`core/rate-limit.ts`, ADR-0007), then the one
  * authentication guard, closed by default (`auth/authentication.guard.ts`); one global filter that
@@ -55,6 +63,7 @@ export class AppModule implements NestModule {
     clock: Clock = systemClock,
     licenceSigner?: LicenceSigner,
     accessKeys?: FetchAccessKeys,
+    credentialDelivery?: CredentialDelivery,
   ) {
     const access = environment.operatorAccess;
     return {
@@ -76,6 +85,11 @@ export class AppModule implements NestModule {
         licenceSigner === undefined
           ? { provide: LICENCE_SIGNER, useFactory: () => licenceSignerFor(environment) }
           : { provide: LICENCE_SIGNER, useValue: licenceSigner },
+        credentialDelivery !== undefined
+          ? { provide: CREDENTIAL_DELIVERY, useValue: credentialDelivery }
+          : environment.credentialDelivery.length === 0
+            ? { provide: CREDENTIAL_DELIVERY, useValue: noDelivery }
+            : { provide: CREDENTIAL_DELIVERY, useFactory: () => secretsManagerDelivery() },
         {
           provide: ACCESS_VERIFIER,
           useValue:

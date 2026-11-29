@@ -43,7 +43,15 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
             <CardTitle>
               {productName(d.product)} — {d.name}
             </CardTitle>
-            <CardDescription>{d._count.tenants} tenant(s)</CardDescription>
+            <CardDescription>
+              {d._count.tenants} tenant(s)
+              {d.delivery !== null && (
+                <>
+                  {' · '}new credentials go straight to AWS secret{' '}
+                  <span className="font-mono">{d.delivery.secretName}</span>
+                </>
+              )}
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <Table>
@@ -80,7 +88,11 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
               <Field
                 label="Label"
                 htmlFor={`label-${d.id}`}
-                hint="Where it will be configured, e.g. eu-prod api."
+                hint={
+                  d.delivery === null
+                    ? 'Where it will be configured, e.g. eu-prod api.'
+                    : 'Stored in AWS for you; it is not shown.'
+                }
                 required
               >
                 <Input id={`label-${d.id}`} name="label" required maxLength={100} />

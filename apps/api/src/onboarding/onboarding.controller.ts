@@ -136,7 +136,8 @@ export class OnboardingAdminController {
   }
 
   @Post(':id/retry')
-  @RequirePermission(ControlPermission.CUSTOMERS_WRITE)
+  // As much as asking in the first place: a retried request can still start a subscription.
+  @RequirePermission(ControlPermission.CUSTOMERS_WRITE, ControlPermission.SUBSCRIPTIONS_WRITE)
   retry(
     @CurrentOperator() operator: OperatorPrincipal,
     @Param('id', new ZodPipe(uuidParam)) id: string,

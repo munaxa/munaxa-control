@@ -70,6 +70,33 @@ export type OnboardingReport =
 /** The products whose deployments carry out a "new tenant" request. School only, for now. */
 export const ONBOARDING_PRODUCTS: readonly Product[] = ['school'];
 
+/** Identity's grammar for an organisation it creates (3-64 characters). */
+const ORGANISATION_KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
+/**
+ * What an operator sees of a request: never the principal's name or address, which only the
+ * deployment reads (and which are cleared once the school is made).
+ */
+const OPERATOR_VIEW = {
+  id: true,
+  product: true,
+  tenantSlug: true,
+  displayName: true,
+  organisation: true,
+  start: true,
+  status: true,
+  failure: true,
+  attempts: true,
+  invitation: true,
+  version: true,
+  createdAt: true,
+  updatedAt: true,
+  completedAt: true,
+  customer: { select: { id: true, name: true } },
+  deployment: { select: { id: true, name: true, product: true } },
+  planVersion: { select: { id: true, version: true, plan: { select: { name: true } } } },
+} satisfies Prisma.TenantOnboardingSelect;
+
 /** Munaxa Group's own organisation keys: never a customer's. Identity reserves the same. */
 export const isReservedOrganisation = (key: string): boolean =>
   key.startsWith('munaxa') ||
@@ -108,11 +135,7 @@ export class OnboardingService {
         orderBy: { createdAt: 'desc' },
         skip: query.offset,
         take: query.limit,
-        include: {
-          customer: { select: { id: true, name: true } },
-          deployment: { select: { id: true, name: true, product: true } },
-          planVersion: { select: { id: true, version: true, plan: { select: { name: true } } } },
-        },
+        select: OPERATOR_VIEW,
       }),
       this.prisma.tenantOnboarding.count({ where }),
     ]);
@@ -124,6 +147,11 @@ export class OnboardingService {
       throw invalid(`New ${input.product} tenants are not made this way yet.`);
     }
     const organisation = input.organisation ?? input.slug;
+    if (!ORGANISATION_KEY.test(organisation)) {
+      throw invalid('The organisation needs 3-64 lowercase letters, digits and "-".', {
+        field: 'organisation',
+      });
+    }
     if (isReservedOrganisation(organisation)) {
       throw invalid(
         "That organisation is Munaxa's own. A customer's school always has its own organisation.",
@@ -257,7 +285,10 @@ export class OnboardingService {
         if (exists === null) throw notFound('The onboarding');
         throw conflict('ONBOARDING_NOT_FAILED', 'Only a failed request can be tried again.');
       }
-      const row = await tx.tenantOnboarding.findUniqueOrThrow({ where: { id } });
+      const row = await tx.tenantOnboarding.findUniqueOrThrow({
+        where: { id },
+        select: { ...OPERATOR_VIEW, customerId: true },
+      });
       await this.audit.record(
         tx,
         principal,

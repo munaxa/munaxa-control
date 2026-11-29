@@ -202,6 +202,12 @@ describe('a new school in one action', () => {
       .set(admin())
       .send(newSchool(w, { tenant: { slug: 'munaxa-school', name: 'x' } }))
       .expect(422);
+    // A school code too short to be an organisation key needs one named (400s, never a 500).
+    await h.http
+      .post('/api/v1/admin/onboardings')
+      .set(admin())
+      .send(newSchool(w, { tenant: { slug: 'ab', name: 'x' } }))
+      .expect(422);
     // The database refuses it even if the service did not.
     const customer = await h.owner.customer.create({
       data: { id: crypto.randomUUID(), name: 'x', createdBy: 'test' },
@@ -279,6 +285,25 @@ describe('a new school in one action', () => {
       .expect(403);
     // A product credential is not an operator.
     await h.http.post('/api/v1/admin/onboardings').set(w.token).send(newSchool(w)).expect(401);
+    // Trying again needs as much as asking (a retried request can still start a subscription).
+    const asked = await post<{ id: string }>('/admin/onboardings', newSchool(w));
+    await h.http
+      .post(`/api/v1/products/school/onboardings/${asked.id}`)
+      .set(w.token)
+      .send({ outcome: 'failed', reason: 'IDENTITY_REFUSED' })
+      .expect(201);
+    await h.http
+      .post(`/api/v1/admin/onboardings/${asked.id}/retry`)
+      .set(admin(['control:customers:write', 'control:customers:read']))
+      .send({})
+      .expect(403);
+    // An operator's list never shows the principal's name or address.
+    const listed = await h.http.get('/api/v1/admin/onboardings').set(admin()).expect(200);
+    const item = (listed.body.items as Record<string, unknown>[])[0]!;
+    expect(item.tenantSlug).toBe('al-noor');
+    for (const field of ['adminEmail', 'adminFirstName', 'adminLastName']) {
+      expect(item).not.toHaveProperty(field);
+    }
   });
 
   it('keeps a failed request for the operator to try again, then completes it', async () => {

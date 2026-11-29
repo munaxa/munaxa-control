@@ -24,6 +24,8 @@ export interface Deployment {
     revokedAt: string | null;
   }[];
   _count: { tenants: number };
+  /** Where Control delivers this deployment's new credentials, or null: shown once to copy. */
+  delivery: { secretName: string } | null;
 }
 
 export interface PlanVersion {

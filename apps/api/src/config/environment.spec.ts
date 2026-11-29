@@ -175,4 +175,54 @@ describe('loadEnvironment', () => {
     const { OPERATOR_ORGANISATION_ID: _o, ...withoutOrganisation } = base;
     expect(() => loadEnvironment(withoutOrganisation, reads)).toThrow(ConfigurationError);
   });
+
+  describe('CONTROL_CREDENTIAL_DELIVERY', () => {
+    const arn = (name: string) =>
+      `arn:aws:secretsmanager:eu-central-1:229251310592:secret:munaxa-nonprod/${name}-Ab12Cd`;
+    const target = {
+      deployment: 'school-nonprod',
+      product: 'school',
+      secretArn: arn('school-api-control-token'),
+    };
+    const issues = (value: unknown) => {
+      try {
+        loadEnvironment({ ...base, CONTROL_CREDENTIAL_DELIVERY: JSON.stringify(value) }, reads);
+        return [];
+      } catch (error) {
+        return (error as ConfigurationError).issues;
+      }
+    };
+
+    it('is empty by default and parses its targets', () => {
+      expect(loadEnvironment(base, reads).credentialDelivery).toEqual([]);
+      expect(
+        loadEnvironment({ ...base, CONTROL_CREDENTIAL_DELIVERY: JSON.stringify([target]) }, reads)
+          .credentialDelivery,
+      ).toEqual([target]);
+    });
+
+    it.each([
+      ['not JSON', 'nope', 'is not JSON'],
+      ['an unknown product', [{ ...target, product: 'crm' }], 'JSON array'],
+      ['an extra field', [{ ...target, extra: 1 }], 'JSON array'],
+      ['a name-only ARN', [{ ...target, secretArn: target.secretArn.slice(0, -7) }], 'full'],
+      ['an application bundle', [{ ...target, secretArn: arn('school-api') }], '-control-token'],
+      [
+        'a repeated deployment',
+        [target, { ...target, secretArn: arn('x-control-token') }],
+        'duplicate',
+      ],
+      ['a shared secret', [target, { ...target, deployment: 'school-other' }], 'same secret'],
+    ])('refuses %s', (_, value, message) => {
+      const raw = typeof value === 'string' ? value : JSON.stringify(value);
+      let found: readonly string[] = [];
+      try {
+        loadEnvironment({ ...base, CONTROL_CREDENTIAL_DELIVERY: raw }, reads);
+      } catch (error) {
+        found = (error as ConfigurationError).issues;
+      }
+      expect(found.join('\n')).toContain(message);
+      expect(issues([target])).toEqual([]);
+    });
+  });
 });

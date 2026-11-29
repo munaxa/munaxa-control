@@ -1,14 +1,22 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 
 import { AuditAction, AuditService } from '../audit/audit.service';
 import { actorOf, type Principal } from '../auth/principal';
 import { mintServiceSecret } from '../auth/service-credentials';
+import { ENVIRONMENT, type Environment } from '../config/environment';
 import { CLOCK, type Clock } from '../core/clock';
-import { conflict, notFound } from '../core/errors';
+import { AppError, conflict, notFound } from '../core/errors';
 import { newId } from '../core/ids';
 import { PrismaService } from '../core/prisma.service';
 import type { Product } from '../core/products';
+import {
+  CREDENTIAL_DELIVERY,
+  parseSecretArn,
+  type CredentialDelivery,
+  type DeliveryReceipt,
+  type DeliveryTarget,
+} from './credential-delivery';
 
 export interface PlanVersionTerms {
   readonly features: readonly string[];
@@ -29,16 +37,30 @@ export interface PlanVersionTerms {
  */
 @Injectable()
 export class CatalogueService {
+  private readonly logger = new Logger(CatalogueService.name);
+  private readonly targets: ReadonlyMap<string, DeliveryTarget>;
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(CLOCK) private readonly clock: Clock,
-  ) {}
+    @Inject(ENVIRONMENT) environment: Environment,
+    @Inject(CREDENTIAL_DELIVERY) private readonly delivery: CredentialDelivery,
+  ) {
+    this.targets = new Map(environment.credentialDelivery.map((t) => [t.deployment, t]));
+  }
+
+  /** Where a deployment's credentials are delivered, for the portal: the secret's name, or null. */
+  private deliveryOf(name: string): { secretName: string } | null {
+    const target = this.targets.get(name);
+    const secret = target === undefined ? null : parseSecretArn(target.secretArn);
+    return secret === null ? null : { secretName: secret.name };
+  }
 
   // --- Deployments and their credentials ---------------------------------------------------
 
-  deployments(product?: Product) {
-    return this.prisma.productDeployment.findMany({
+  async deployments(product?: Product) {
+    const deployments = await this.prisma.productDeployment.findMany({
       where: product === undefined ? {} : { product },
       orderBy: [{ product: 'asc' }, { name: 'asc' }],
       include: {
@@ -49,6 +71,7 @@ export class CatalogueService {
         _count: { select: { tenants: true } },
       },
     });
+    return deployments.map((d) => ({ ...d, delivery: this.deliveryOf(d.name) }));
   }
 
   createDeployment(
@@ -79,28 +102,75 @@ export class CatalogueService {
     });
   }
 
-  /** Returns the secret once. It is not stored and cannot be shown again. */
+  /**
+   * Issues a credential. For a deployment with a delivery target (`CONTROL_CREDENTIAL_DELIVERY`),
+   * the token is written to that deployment's dedicated secret and never returned: the answer
+   * names the secret and its new version instead. Otherwise the token is returned once; it is not
+   * stored and cannot be shown again.
+   *
+   * Delivery happens inside the issuing transaction, last: if AWS refuses or does not answer, the
+   * credential is not created, so a credential exists only once its secret holds it. (Should the
+   * commit itself fail after the write, the secret holds a token Control does not know, which is
+   * refused like any other; issuing again replaces it.)
+   */
   issueCredential(principal: Principal, deploymentId: string, label: string, requestId?: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const deployment = await tx.productDeployment.findUnique({ where: { id: deploymentId } });
-      if (deployment === null) throw notFound('The deployment');
-      const id = newId();
-      const { token, secretHash } = mintServiceSecret(id);
-      await tx.serviceCredential.create({
-        data: { id, deploymentId, label, secretHash, createdBy: actorOf(principal) },
-      });
-      await this.audit.record(
-        tx,
-        principal,
-        {
-          action: AuditAction.CREDENTIAL_ISSUED,
-          product: deployment.product,
-          payload: { credentialId: id, deploymentId, label },
-        },
-        requestId,
-      );
-      return { id, deploymentId, label, token };
-    });
+    return this.prisma.$transaction(
+      async (tx) => {
+        const deployment = await tx.productDeployment.findUnique({ where: { id: deploymentId } });
+        if (deployment === null) throw notFound('The deployment');
+        const target = this.targets.get(deployment.name);
+        if (target !== undefined && target.product !== deployment.product) {
+          throw conflict(
+            'DELIVERY_PRODUCT_MISMATCH',
+            `The delivery target for ${deployment.name} is configured for ${target.product}, not ${deployment.product}. Nothing was issued.`,
+          );
+        }
+        const id = newId();
+        const { token, secretHash } = mintServiceSecret(id);
+        await tx.serviceCredential.create({
+          data: { id, deploymentId, label, secretHash, createdBy: actorOf(principal) },
+        });
+        let delivered: DeliveryReceipt | null = null;
+        if (target !== undefined) {
+          try {
+            delivered = await this.delivery.deliver(target, token, id);
+          } catch (error) {
+            // Never the token: only which secret, and the SDK's error name.
+            this.logger.error(
+              `Credential delivery to ${target.secretArn} failed: ${(error as Error).name}`,
+            );
+            throw new AppError(
+              HttpStatus.BAD_GATEWAY,
+              'CREDENTIAL_DELIVERY_FAILED',
+              `The credential could not be stored in ${parseSecretArn(target.secretArn)?.name ?? 'its secret'}. Nothing was issued; try again.`,
+            );
+          }
+        }
+        await this.audit.record(
+          tx,
+          principal,
+          {
+            action: AuditAction.CREDENTIAL_ISSUED,
+            product: deployment.product,
+            payload: {
+              credentialId: id,
+              deploymentId,
+              label,
+              ...(delivered !== null && {
+                deliveredTo: delivered.secretName,
+                secretVersionId: delivered.versionId,
+              }),
+            },
+          },
+          requestId,
+        );
+        return delivered === null
+          ? { id, deploymentId, label, token }
+          : { id, deploymentId, label, delivered };
+      },
+      // Room for one AWS call (two attempts, 8 s each at most) inside the transaction.
+      { timeout: 20_000 },
+    );
   }
 
   revokeCredential(principal: Principal, credentialId: string, requestId?: string) {

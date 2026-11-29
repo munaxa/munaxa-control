@@ -165,18 +165,18 @@ Lists accept the paging parameters above. Every change is audited in the same tr
 
 ### Catalogue
 
-| Route                                       | Permission         | Body                                                                                                                                        |
-| ------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /admin/deployments`                    | catalogue:read     | `product?`                                                                                                                                  |
-| `POST /admin/deployments`                   | catalogue:write    | `product`, `name` (lowercase, digits, hyphens)                                                                                              |
-| `POST /admin/deployments/{id}/credentials`  | credentials:manage | `label`. Answers the credential **once**: `{ id, token }`. Only its SHA-256 is stored                                                       |
-| `POST /admin/credentials/{id}/revoke`       | credentials:manage | — refused from the next request                                                                                                             |
-| `GET /admin/plans`, `GET /admin/plans/{id}` | catalogue:read     | `product?`                                                                                                                                  |
-| `POST /admin/plans`                         | catalogue:write    | `product`, `code` (a key), `name`, `description?`                                                                                           |
-| `POST /admin/plans/{id}/versions`           | catalogue:write    | a new **draft**: `features[]`, `limits{}`, `priceMinor?`, `currency?`, `billingPeriod?` (`MONTHLY`/`YEARLY`/null), `trialDays`, `graceDays` |
-| `PUT /admin/plan-versions/{id}`             | catalogue:write    | the same terms; drafts only (`PLAN_VERSION_FROZEN` otherwise)                                                                               |
-| `POST /admin/plan-versions/{id}/publish`    | catalogue:write    | freezes the terms for ever (enforced by a database trigger too)                                                                             |
-| `POST /admin/plan-versions/{id}/retire`     | catalogue:write    | no new sales; existing subscribers keep it                                                                                                  |
+| Route                                       | Permission         | Body                                                                                                                                                |
+| ------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /admin/deployments`                    | catalogue:read     | `product?`                                                                                                                                          |
+| `POST /admin/deployments`                   | catalogue:write    | `product`, `name` (lowercase, digits, hyphens)                                                                                                      |
+| `POST /admin/deployments/{id}/credentials`  | credentials:manage | `label`. Answers the credential **once**: `{ id, token }`. Only its SHA-256 is stored. For a deployment in `CONTROL_CREDENTIAL_DELIVERY`, see below |
+| `POST /admin/credentials/{id}/revoke`       | credentials:manage | — refused from the next request                                                                                                                     |
+| `GET /admin/plans`, `GET /admin/plans/{id}` | catalogue:read     | `product?`                                                                                                                                          |
+| `POST /admin/plans`                         | catalogue:write    | `product`, `code` (a key), `name`, `description?`                                                                                                   |
+| `POST /admin/plans/{id}/versions`           | catalogue:write    | a new **draft**: `features[]`, `limits{}`, `priceMinor?`, `currency?`, `billingPeriod?` (`MONTHLY`/`YEARLY`/null), `trialDays`, `graceDays`         |
+| `PUT /admin/plan-versions/{id}`             | catalogue:write    | the same terms; drafts only (`PLAN_VERSION_FROZEN` otherwise)                                                                                       |
+| `POST /admin/plan-versions/{id}/publish`    | catalogue:write    | freezes the terms for ever (enforced by a database trigger too)                                                                                     |
+| `POST /admin/plan-versions/{id}/retire`     | catalogue:write    | no new sales; existing subscribers keep it                                                                                                          |
 
 ### Subscriptions
 
@@ -215,3 +215,17 @@ status allows are accepted (`INVALID_TRANSITION` otherwise).
 | `GET /admin/tenants/{id}/usage`         | usage:read         | — latest value of each metric beside the plan ceiling               |
 | `GET /admin/tenants/{id}/usage/history` | usage:read         | `metric`, `limit` (≤ 500)                                           |
 | `GET /admin/audit`                      | audit:read         | `customerId`, `subscriptionId`, `action`, `before`, `limit` (≤ 200) |
+
+### Credential delivery to AWS Secrets Manager
+
+For a deployment named in `CONTROL_CREDENTIAL_DELIVERY` (JSON `[{"deployment","product","secretArn"}]`),
+issuing a credential writes it straight into that deployment's dedicated secret
+(`<env>/<service>-control-token`) as `{"CONTROL_PLANE_TOKEN": "mxc_..."}`, and the token is never
+returned: the answer is `{ id, deploymentId, label, delivered: { secretName, versionId } }`, where
+`versionId` is the credential `id`. The write happens last inside the issuing transaction, so AWS
+refusing it (`502 CREDENTIAL_DELIVERY_FAILED`) issues nothing. A target configured for another
+product is refused (`409 DELIVERY_PRODUCT_MISMATCH`). `GET /admin/deployments` shows each
+deployment's `delivery` (`{ secretName }` or `null`). Control's own role may only add versions to
+those secrets (`secretsmanager:PutSecretValue`, and `kms:GenerateDataKey` through Secrets Manager
+for exactly those secrets); it cannot read them. The product reads the secret's current version at
+its next start; revoke the old credential once it has restarted.

@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 
 import { z } from 'zod';
 
+import { parseSecretArn, type DeliveryTarget } from '../catalogue/credential-delivery';
+import { productSchema } from '../core/products';
+
 /**
  * The validated environment. Read once, at the composition root; nothing else reads `process.env`.
  *
@@ -96,6 +99,15 @@ const schema = z.object({
   /** The longest term a single licence may cover; renewal issues the next one. */
   LICENCE_MAX_TERM_DAYS: z.coerce.number().int().min(1).max(1_100).default(400),
 
+  /**
+   * Deployments whose newly issued credentials this service writes straight into AWS Secrets
+   * Manager instead of showing them once (`catalogue/credential-delivery.ts`). JSON
+   * `[{"deployment","product","secretArn"}]`: the Control deployment name, its product, and the full
+   * ARN of its dedicated `<env>/<service>-control-token` secret. Empty: every credential is shown
+   * once, as before (on-premises and local development).
+   */
+  CONTROL_CREDENTIAL_DELIVERY: z.string().default('[]'),
+
   /** How long a product may reuse an entitlement answer (`Cache-Control: max-age`). */
   ENTITLEMENT_CACHE_SECONDS: z.coerce.number().int().min(0).max(300).default(30),
   /** How long an `Idempotency-Key` answer is replayed. */
@@ -132,6 +144,8 @@ export interface Environment extends RawEnvironment {
   /** The `FILE` backend's private key; null with `KMS`, whose key never enters this process. */
   readonly licencePrivateKey: string | null;
   readonly licencePreviousPublicKeys: readonly PublicKey[];
+  /** `CONTROL_CREDENTIAL_DELIVERY`, parsed: one target per deployment name. */
+  readonly credentialDelivery: readonly DeliveryTarget[];
 }
 
 export class ConfigurationError extends Error {
@@ -170,6 +184,51 @@ function parsePublicKeys(name: string, raw: string, issues: string[]): PublicKey
     keys.push({ kid: e['kid'], publicKey: e['publicKey'] });
   }
   return keys;
+}
+
+const deliveryTargetSchema = z
+  .object({
+    deployment: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
+    product: productSchema,
+    secretArn: z.string(),
+  })
+  .strict();
+
+function parseDeliveryTargets(raw: string, issues: string[]): DeliveryTarget[] {
+  const name = 'CONTROL_CREDENTIAL_DELIVERY';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    issues.push(`${name}: is not JSON.`);
+    return [];
+  }
+  const result = z.array(deliveryTargetSchema).safeParse(parsed);
+  if (!result.success) {
+    issues.push(`${name}: must be a JSON array of {deployment, product, secretArn}.`);
+    return [];
+  }
+  const deployments = new Set<string>();
+  const secrets = new Set<string>();
+  for (const target of result.data) {
+    const secret = parseSecretArn(target.secretArn);
+    if (secret === null) {
+      issues.push(`${name}: ${target.deployment}: secretArn must be a full Secrets Manager ARN.`);
+    } else if (!secret.name.endsWith('-control-token')) {
+      // Only the dedicated token secrets, never an application bundle whose other keys a new
+      // version would erase.
+      issues.push(`${name}: ${target.deployment}: the secret's name must end in -control-token.`);
+    }
+    if (deployments.has(target.deployment)) {
+      issues.push(`${name}: duplicate deployment ${target.deployment}.`);
+    }
+    if (secrets.has(target.secretArn)) {
+      issues.push(`${name}: ${target.deployment}: two deployments name the same secret.`);
+    }
+    deployments.add(target.deployment);
+    secrets.add(target.secretArn);
+  }
+  return result.data;
 }
 
 /**
@@ -314,6 +373,8 @@ export function loadEnvironment(
     }
   }
 
+  const credentialDelivery = parseDeliveryTargets(raw.CONTROL_CREDENTIAL_DELIVERY, issues);
+
   if (issues.length > 0) throw new ConfigurationError(issues);
   return Object.freeze({
     ...raw,
@@ -324,6 +385,7 @@ export function loadEnvironment(
     operatorAccess,
     licencePrivateKey,
     licencePreviousPublicKeys,
+    credentialDelivery: Object.freeze(credentialDelivery.map((t) => Object.freeze({ ...t }))),
   });
 }
 

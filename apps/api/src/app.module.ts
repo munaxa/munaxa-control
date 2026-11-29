@@ -37,6 +37,11 @@ import {
 import { LICENCE_SIGNER, licenceSignerFor, type LicenceSigner } from './licensing/licence-signer';
 import { LicensingService } from './licensing/licensing.service';
 import { loggingOptions } from './observability/logging';
+import {
+  OnboardingAdminController,
+  OnboardingProductsController,
+} from './onboarding/onboarding.controller';
+import { OnboardingService } from './onboarding/onboarding.service';
 import { ReportsController } from './reports/reports.controller';
 import { ReportsService } from './reports/reports.service';
 import { SubscriptionsController } from './subscriptions/subscriptions.controller';
@@ -78,6 +83,8 @@ export class AppModule implements NestModule {
         LicensingPublicController,
         ReportsController,
         ProductsController,
+        OnboardingAdminController,
+        OnboardingProductsController,
       ],
       providers: [
         { provide: ENVIRONMENT, useValue: environment },
@@ -112,6 +119,7 @@ export class AppModule implements NestModule {
         EntitlementsService,
         UsageService,
         ReportsService,
+        OnboardingService,
         RateLimiter,
         { provide: APP_GUARD, useClass: RateLimitGuard },
         { provide: APP_GUARD, useClass: AuthenticationGuard },

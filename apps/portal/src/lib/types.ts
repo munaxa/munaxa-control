@@ -146,3 +146,21 @@ export interface Dashboard {
   expiringWithin30Days: number;
   licencesExpiringWithin30Days: number;
 }
+
+export interface Onboarding {
+  id: string;
+  product: string;
+  tenantSlug: string;
+  displayName: string;
+  organisation: string;
+  status: 'PENDING' | 'DONE' | 'FAILED';
+  failure: string | null;
+  invitation: string | null;
+  attempts: number;
+  version: number;
+  createdAt: string;
+  completedAt: string | null;
+  customer: { id: string; name: string };
+  deployment: { id: string; name: string; product: string };
+  planVersion: { id: string; version: number; plan: { name: string } } | null;
+}

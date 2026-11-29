@@ -8,6 +8,7 @@ import { accessToken, operatorFrom, signInPath } from '@/lib/session';
 const DESTINATIONS: readonly (Destination & { readonly requires: string })[] = [
   { href: '/', label: 'Dashboard', icon: 'home', requires: 'control:subscriptions:read' },
   { href: '/customers', label: 'Customers', icon: 'customers', requires: 'control:customers:read' },
+  { href: '/schools', label: 'New school', icon: 'customers', requires: 'control:customers:write' },
   {
     href: '/subscriptions',
     label: 'Subscriptions',

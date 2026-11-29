@@ -18,6 +18,10 @@ export const AuditAction = {
   PLAN_VERSION_DRAFTED: 'control.plan_version.drafted',
   ENTITLEMENT_SERVED: 'control.entitlement.served',
   REVOCATION_LIST_ISSUED: 'control.revocation_list.issued',
+  ONBOARDING_REQUESTED: 'control.onboarding.requested',
+  ONBOARDING_RETRIED: 'control.onboarding.retried',
+  ONBOARDING_COMPLETED: 'control.onboarding.completed',
+  ONBOARDING_FAILED: 'control.onboarding.failed',
 } as const;
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 

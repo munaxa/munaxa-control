@@ -1,0 +1,514 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+
+import { AuditAction, AuditService } from '../audit/audit.service';
+import type { OperatorPrincipal, ServicePrincipal } from '../auth/principal';
+import { actorOf } from '../auth/principal';
+import { AppError, conflict, invalid, notFound } from '../core/errors';
+import { newId } from '../core/ids';
+import { PrismaService } from '../core/prisma.service';
+import type { Product } from '../core/products';
+import { CustomersService, type CustomerInput } from '../customers/customers.service';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+
+/**
+ * "New school" in one action (School walkthrough H-1, 29 Nov 2026).
+ *
+ * Before: an operator ran a provisioning task with database access, created the principal's Munaxa
+ * account with a script, marked the address checked with another, added a sign-in client to
+ * Identity's and School's configuration, restarted both, then created the customer here, linked the
+ * tenant and started the subscription. Six steps, two restarts.
+ *
+ * Now the operator asks once, here. The School deployment that will serve the school picks the
+ * request up with the service credential it already uses for entitlements, and does the rest
+ * itself: creates the school and its principal, the school's own Munaxa organisation, and the
+ * principal's invitation (Munaxa Identity's account invitation, which also checks the address).
+ * It then reports the tenant it made, and only then is the tenant linked to the customer and the
+ * subscription started, so the tenant identifier remains the product's own.
+ *
+ * What it guarantees:
+ *
+ * - **No new trust.** Nothing is issued, stored or sent that was not before: this service never
+ *   calls a product, and the product authenticates with its existing deployment credential.
+ * - **A deployment sees only its own requests.** Listing and reporting are scoped to the calling
+ *   credential's deployment and product.
+ * - **One organisation per customer, never Munaxa's.** The organisation is the customer's own
+ *   (default: the school code); a `munaxa…` key is refused here, by the database, and by Identity.
+ * - **Personal data kept only as long as needed.** The principal's address is cleared when the
+ *   school is made.
+ * - **Idempotent.** The product's steps are each safe to repeat, and the request stays pending
+ *   until it is reported, so a crash halfway is simply carried out again.
+ */
+
+export interface OnboardingRequest {
+  readonly product: Product;
+  readonly deploymentId: string;
+  /** An existing customer, or a new one to create in the same action. */
+  readonly customerId?: string | undefined;
+  readonly customer?: CustomerInput | undefined;
+  readonly slug: string;
+  readonly name: string;
+  readonly organisation?: string | undefined;
+  readonly administrator: {
+    readonly email: string;
+    readonly firstName?: string | undefined;
+    readonly lastName?: string | undefined;
+  };
+  readonly plan?:
+    { readonly planVersionId: string; readonly start: 'TRIAL' | 'ACTIVE' } | undefined;
+}
+
+export type OnboardingReport =
+  | {
+      readonly outcome: 'done';
+      readonly tenantId: string;
+      /** What Identity did with the principal's invitation, as the product heard it. */
+      readonly invitation: string;
+    }
+  | { readonly outcome: 'failed'; readonly reason: string };
+
+/** The products whose deployments carry out a "new tenant" request. School only, for now. */
+export const ONBOARDING_PRODUCTS: readonly Product[] = ['school'];
+
+/** Identity's grammar for an organisation it creates (3-64 characters). */
+const ORGANISATION_KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
+/**
+ * What an operator sees of a request: never the principal's name or address, which only the
+ * deployment reads (and which are cleared once the school is made).
+ */
+const OPERATOR_VIEW = {
+  id: true,
+  product: true,
+  tenantSlug: true,
+  displayName: true,
+  organisation: true,
+  start: true,
+  status: true,
+  failure: true,
+  attempts: true,
+  invitation: true,
+  version: true,
+  createdAt: true,
+  updatedAt: true,
+  completedAt: true,
+  customer: { select: { id: true, name: true } },
+  deployment: { select: { id: true, name: true, product: true } },
+  planVersion: { select: { id: true, version: true, plan: { select: { name: true } } } },
+} satisfies Prisma.TenantOnboardingSelect;
+
+/** Munaxa Group's own organisation keys: never a customer's. Identity reserves the same. */
+export const isReservedOrganisation = (key: string): boolean =>
+  key.startsWith('munaxa') ||
+  [
+    'root',
+    'admin',
+    'administrator',
+    'system',
+    'identity',
+    'platform',
+    'control',
+    'support',
+    'operator',
+    'operators',
+    'internal',
+    'test',
+    'default',
+  ].includes(key);
+
+const PENDING_PAGE = 10;
+
+@Injectable()
+export class OnboardingService {
+  constructor(
+    @Inject(PrismaService) private readonly prisma: PrismaService,
+    @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(CustomersService) private readonly customers: CustomersService,
+    @Inject(SubscriptionsService) private readonly subscriptions: SubscriptionsService,
+  ) {}
+
+  list(query: { status?: string | undefined; limit: number; offset: number }) {
+    const where = query.status === undefined ? {} : { status: query.status };
+    return this.prisma.$transaction([
+      this.prisma.tenantOnboarding.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: query.offset,
+        take: query.limit,
+        select: OPERATOR_VIEW,
+      }),
+      this.prisma.tenantOnboarding.count({ where }),
+    ]);
+  }
+
+  /** The operator's one action. Creates the customer too when asked; nothing else happens here. */
+  async request(principal: OperatorPrincipal, input: OnboardingRequest, requestId?: string) {
+    if (!ONBOARDING_PRODUCTS.includes(input.product)) {
+      throw invalid(`New ${input.product} tenants are not made this way yet.`);
+    }
+    const organisation = input.organisation ?? input.slug;
+    if (!ORGANISATION_KEY.test(organisation)) {
+      throw invalid('The organisation needs 3-64 lowercase letters, digits and "-".', {
+        field: 'organisation',
+      });
+    }
+    if (isReservedOrganisation(organisation)) {
+      throw invalid(
+        "That organisation is Munaxa's own. A customer's school always has its own organisation.",
+        { field: 'organisation' },
+      );
+    }
+    if ((input.customerId === undefined) === (input.customer === undefined)) {
+      throw invalid('Name an existing customer or a new one, not both.');
+    }
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const deployment = await tx.productDeployment.findUnique({
+          where: { id: input.deploymentId },
+        });
+        if (deployment === null) throw notFound('The deployment');
+        if (deployment.product !== input.product) {
+          throw invalid(`Deployment ${deployment.name} serves ${deployment.product}.`);
+        }
+        if (input.plan !== undefined) {
+          const version = await tx.planVersion.findUnique({
+            where: { id: input.plan.planVersionId },
+            include: { plan: true },
+          });
+          if (version === null) throw notFound('The plan version');
+          if (version.plan.product !== input.product) {
+            throw invalid(`That plan is for ${version.plan.product}.`);
+          }
+          if (version.state !== 'PUBLISHED') {
+            throw conflict(
+              'PLAN_VERSION_NOT_PUBLISHED',
+              'Only a published plan version can be sold.',
+            );
+          }
+          if (input.plan.start === 'TRIAL' && version.trialDays <= 0) {
+            throw invalid('This plan version offers no trial.');
+          }
+          if (input.plan.start === 'ACTIVE' && version.billingPeriod === null) {
+            throw invalid(
+              'This plan version has no billing period; start it from the subscription page.',
+            );
+          }
+        }
+
+        let customerId = input.customerId;
+        if (customerId === undefined) {
+          const created = await tx.customer.create({
+            data: {
+              id: newId(),
+              name: input.customer!.name,
+              legalName: input.customer!.legalName ?? null,
+              country: input.customer!.country ?? null,
+              contactEmail: input.customer!.contactEmail ?? null,
+              createdBy: actorOf(principal),
+            },
+          });
+          customerId = created.id;
+          await this.audit.record(
+            tx,
+            principal,
+            {
+              action: AuditAction.CUSTOMER_CREATED,
+              customerId,
+              payload: { name: created.name, source: 'ONBOARDING' },
+            },
+            requestId,
+          );
+        } else {
+          const customer = await tx.customer.findUnique({ where: { id: customerId } });
+          if (customer === null) throw notFound('The customer');
+          if (customer.status !== 'ACTIVE') {
+            throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
+          }
+        }
+
+        const onboarding = await tx.tenantOnboarding.create({
+          data: {
+            id: newId(),
+            product: input.product,
+            deploymentId: deployment.id,
+            customerId,
+            tenantSlug: input.slug,
+            displayName: input.name,
+            organisation,
+            adminEmail: input.administrator.email.trim().toLowerCase(),
+            adminFirstName: input.administrator.firstName ?? null,
+            adminLastName: input.administrator.lastName ?? null,
+            planVersionId: input.plan?.planVersionId ?? null,
+            start: input.plan?.start ?? null,
+            createdBy: actorOf(principal),
+          },
+        });
+        await this.audit.record(
+          tx,
+          principal,
+          {
+            action: AuditAction.ONBOARDING_REQUESTED,
+            customerId,
+            product: input.product,
+            payload: {
+              onboardingId: onboarding.id,
+              deploymentId: deployment.id,
+              slug: onboarding.tenantSlug,
+              organisation,
+              planVersionId: onboarding.planVersionId,
+            },
+          },
+          requestId,
+        );
+        return onboarding;
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw conflict(
+          'ONBOARDING_EXISTS',
+          'A new school with that code or organisation was already asked for.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** A failed request, asked for again. */
+  async retry(principal: OperatorPrincipal, id: string, requestId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.tenantOnboarding.updateMany({
+        where: { id, status: 'FAILED' },
+        data: { status: 'PENDING', failure: null, version: { increment: 1 } },
+      });
+      if (count === 0) {
+        const exists = await tx.tenantOnboarding.findUnique({ where: { id } });
+        if (exists === null) throw notFound('The onboarding');
+        throw conflict('ONBOARDING_NOT_FAILED', 'Only a failed request can be tried again.');
+      }
+      const row = await tx.tenantOnboarding.findUniqueOrThrow({
+        where: { id },
+        select: { ...OPERATOR_VIEW, customerId: true },
+      });
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.ONBOARDING_RETRIED,
+          customerId: row.customerId,
+          product: row.product,
+          payload: { onboardingId: id },
+        },
+        requestId,
+      );
+      return row;
+    });
+  }
+
+  /** What this deployment has been asked to make, oldest first. Its own requests only. */
+  async pendingFor(service: ServicePrincipal, product: string) {
+    if (product !== service.product) throw notFound('The product');
+    const rows = await this.prisma.tenantOnboarding.findMany({
+      where: { deploymentId: service.deploymentId, product, status: 'PENDING' },
+      orderBy: { createdAt: 'asc' },
+      take: PENDING_PAGE,
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      tenant: { slug: row.tenantSlug, name: row.displayName },
+      organisation: row.organisation,
+      administrator: {
+        email: row.adminEmail,
+        firstName: row.adminFirstName,
+        lastName: row.adminLastName,
+      },
+    }));
+  }
+
+  /**
+   * The deployment says what happened. `done` links the tenant it made to the customer (its own
+   * identifier, as with any tenant) and starts the subscription that was asked for, then forgets
+   * the principal's address. `failed` keeps the request for an operator to try again.
+   */
+  async report(
+    service: ServicePrincipal,
+    product: string,
+    id: string,
+    report: OnboardingReport,
+    requestId?: string,
+  ) {
+    if (product !== service.product) throw notFound('The product');
+    const row = await this.prisma.tenantOnboarding.findFirst({
+      where: { id, deploymentId: service.deploymentId, product },
+    });
+    if (row === null) throw notFound('The onboarding');
+    if (row.status === 'DONE') {
+      // A repeated report of the same tenant is answered as the first was; anything else conflicts.
+      if (report.outcome === 'done' && (await this.sameTenant(row.tenantLinkId, report.tenantId))) {
+        return this.view(row.id);
+      }
+      throw conflict('ONBOARDING_DONE', 'This request was already completed.');
+    }
+    if (row.status !== 'PENDING') {
+      throw conflict('ONBOARDING_NOT_PENDING', 'This request is not waiting for the deployment.');
+    }
+
+    if (report.outcome === 'failed') {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.tenantOnboarding.update({
+          where: { id },
+          data: {
+            status: 'FAILED',
+            failure: report.reason,
+            attempts: { increment: 1 },
+            version: { increment: 1 },
+          },
+        });
+        await this.audit.record(
+          tx,
+          service,
+          {
+            action: AuditAction.ONBOARDING_FAILED,
+            customerId: row.customerId,
+            product: row.product,
+            payload: { onboardingId: id, reason: report.reason },
+          },
+          requestId,
+        );
+      });
+      return this.view(id);
+    }
+
+    // The tenant: linked once, to this customer and deployment. A tenant already linked to another
+    // customer is never moved by a report.
+    const tenantLinkId = await this.linkOnce(
+      service,
+      row,
+      product as Product,
+      report.tenantId,
+      requestId,
+    );
+
+    let subscriptionId = row.subscriptionId;
+    if (row.planVersionId !== null && row.start !== null && subscriptionId === null) {
+      try {
+        subscriptionId = await this.subscriptions.create(
+          service,
+          {
+            tenantLinkId,
+            planVersionId: row.planVersionId,
+            start: row.start as 'TRIAL' | 'ACTIVE',
+            reason: `New school ${row.tenantSlug} (${row.createdBy})`,
+          },
+          requestId,
+        );
+      } catch (error) {
+        // Already started by an earlier, interrupted report: keep the one that exists.
+        if (!(error instanceof AppError && error.code === 'SUBSCRIPTION_EXISTS')) throw error;
+        const live = await this.prisma.subscription.findFirst({
+          where: { tenantLinkId, status: { not: 'CANCELLED' } },
+          select: { id: true },
+        });
+        subscriptionId = live?.id ?? null;
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      // Two copies of the deployment reporting at once: the first one completes it.
+      const { count } = await tx.tenantOnboarding.updateMany({
+        where: { id, status: 'PENDING' },
+        data: {
+          status: 'DONE',
+          failure: null,
+          invitation: report.invitation,
+          tenantLinkId,
+          subscriptionId,
+          // The school holds its principal now; this service no longer needs the address.
+          adminEmail: null,
+          adminFirstName: null,
+          adminLastName: null,
+          attempts: { increment: 1 },
+          version: { increment: 1 },
+          completedAt: new Date(),
+        },
+      });
+      if (count === 0) return;
+      await this.audit.record(
+        tx,
+        service,
+        {
+          action: AuditAction.ONBOARDING_COMPLETED,
+          customerId: row.customerId,
+          tenantLinkId,
+          product: row.product,
+          subscriptionId,
+          payload: {
+            onboardingId: id,
+            tenantRef: report.tenantId,
+            organisation: row.organisation,
+            invitation: report.invitation,
+          },
+        },
+        requestId,
+      );
+    });
+    return this.view(id);
+  }
+
+  /** The tenant, linked once to this request's customer and deployment, never moved. */
+  private async linkOnce(
+    service: ServicePrincipal,
+    row: { customerId: string; deploymentId: string; displayName: string },
+    product: Product,
+    tenantRef: string,
+    requestId?: string,
+  ): Promise<string> {
+    const find = () =>
+      this.prisma.tenantLink.findUnique({
+        where: { product_tenantRef: { product, tenantRef } },
+      });
+    let existing = await find();
+    if (existing === null) {
+      try {
+        const linked = await this.customers.linkTenant(
+          service,
+          row.customerId,
+          {
+            product,
+            tenantRef,
+            deploymentType: 'SAAS',
+            deploymentId: row.deploymentId,
+            displayName: row.displayName,
+          },
+          requestId,
+        );
+        return linked.id;
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) {
+          throw error;
+        }
+        existing = await find();
+        if (existing === null) throw error;
+      }
+    }
+    if (existing.customerId !== row.customerId || existing.deploymentId !== row.deploymentId) {
+      throw conflict('TENANT_LINKED_ELSEWHERE', 'That tenant belongs to another customer.');
+    }
+    return existing.id;
+  }
+
+  private async sameTenant(tenantLinkId: string | null, tenantRef: string): Promise<boolean> {
+    if (tenantLinkId === null) return false;
+    const link = await this.prisma.tenantLink.findUnique({ where: { id: tenantLinkId } });
+    return link?.tenantRef === tenantRef;
+  }
+
+  private async view(id: string) {
+    const row = await this.prisma.tenantOnboarding.findUniqueOrThrow({ where: { id } });
+    return {
+      id: row.id,
+      status: row.status,
+      tenantLinkId: row.tenantLinkId,
+      subscriptionId: row.subscriptionId,
+    };
+  }
+}

@@ -90,6 +90,57 @@ export const createCustomer = action(async (data, key) => {
   redirect(`/customers/${customer.id}`);
 });
 
+// --- New school (one action: School walkthrough H-1) ----------------------------------------------
+
+export const requestNewSchool = action(async (data, key) => {
+  const existing = formString(data, 'customerId');
+  const planVersionId = formString(data, 'planVersionId');
+  const organisation = formString(data, 'organisation');
+  const firstName = formString(data, 'adminFirstName');
+  const lastName = formString(data, 'adminLastName');
+  const country = formString(data, 'country');
+  const contactEmail = formString(data, 'contactEmail');
+  await apiSend(
+    'POST',
+    '/admin/onboardings',
+    {
+      product: 'school',
+      deploymentId: required(data, 'deploymentId'),
+      ...(existing !== undefined
+        ? { customerId: existing }
+        : {
+            customer: {
+              name: required(data, 'customerName'),
+              ...(country !== undefined && { country: country.toUpperCase() }),
+              ...(contactEmail !== undefined && { contactEmail }),
+            },
+          }),
+      tenant: { slug: required(data, 'slug').toLowerCase(), name: required(data, 'schoolName') },
+      ...(organisation !== undefined && { organisation: organisation.toLowerCase() }),
+      administrator: {
+        email: required(data, 'adminEmail'),
+        ...(firstName !== undefined && { firstName }),
+        ...(lastName !== undefined && { lastName }),
+      },
+      ...(planVersionId !== undefined && {
+        plan: { planVersionId, start: formString(data, 'start') === 'ACTIVE' ? 'ACTIVE' : 'TRIAL' },
+      }),
+    },
+    key,
+  );
+  revalidatePath('/schools');
+  return {
+    message:
+      "Asked for. The School deployment makes the school, its Munaxa organisation and the principal's invitation within a minute; this list shows when it is done.",
+  };
+});
+
+export const retryNewSchool = action(async (data, key) => {
+  await apiSend('POST', `/admin/onboardings/${required(data, 'onboardingId')}/retry`, {}, key);
+  revalidatePath('/schools');
+  return { message: 'Asked for again.' };
+});
+
 export const setCustomerStatus = action(async (data, key) => {
   const id = required(data, 'customerId');
   await apiSend(

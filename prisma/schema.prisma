@@ -29,7 +29,8 @@ model Customer {
   createdBy    String    @map("created_by")
   updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  tenants TenantLink[]
+  tenants     TenantLink[]
+  onboardings TenantOnboarding[]
 
   @@index([name], map: "ix_customer_name")
   @@map("customer")
@@ -47,6 +48,7 @@ model ProductDeployment {
   credentials ServiceCredential[]
   tenants     TenantLink[]
   sightings   TenantSighting[]
+  onboardings TenantOnboarding[]
 
   @@unique([product, name], map: "uq_deployment_product_name")
   @@map("product_deployment")
@@ -71,6 +73,48 @@ model ServiceCredential {
   @@map("service_credential")
 }
 
+/// A new tenant asked for in one action ("New school"): the deployment that will serve it makes it
+/// and reports the tenant back, and only then is it linked and its subscription started.
+model TenantOnboarding {
+  id             String    @id @db.Uuid
+  product        String
+  deploymentId   String    @map("deployment_id") @db.Uuid
+  customerId     String    @map("customer_id") @db.Uuid
+  tenantSlug     String    @map("tenant_slug")
+  displayName    String    @map("display_name")
+  organisation   String
+  /// Cleared when the tenant is made.
+  adminEmail     String?   @map("admin_email")
+  adminFirstName String?   @map("admin_first_name")
+  adminLastName  String?   @map("admin_last_name")
+  planVersionId  String?   @map("plan_version_id") @db.Uuid
+  /// `TRIAL` or `ACTIVE`, with a plan version; otherwise null.
+  start          String?
+  /// `PENDING`, `DONE` or `FAILED`.
+  status         String    @default("PENDING")
+  failure        String?
+  attempts       Int       @default(0)
+  invitation     String?
+  tenantLinkId   String?   @map("tenant_link_id") @db.Uuid
+  subscriptionId String?   @map("subscription_id") @db.Uuid
+  version        Int       @default(1)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy      String    @map("created_by")
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt    DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  deployment  ProductDeployment @relation(fields: [deploymentId], references: [id], onDelete: Restrict)
+  customer    Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  planVersion PlanVersion?      @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
+  tenantLink  TenantLink?       @relation(fields: [tenantLinkId], references: [id], onDelete: Restrict)
+
+  @@unique([product, tenantSlug], map: "uq_onboarding_product_slug")
+  @@unique([product, organisation], map: "uq_onboarding_product_organisation")
+  @@index([deploymentId, status], map: "ix_onboarding_deployment_status")
+  @@index([customerId], map: "ix_onboarding_customer")
+  @@map("tenant_onboarding")
+}
+
 /// A customer's tenant in one product. `tenantRef` is the product's own tenant identifier, which
 /// is what the product asks about; this service never mints it.
 model TenantLink {
@@ -90,6 +134,7 @@ model TenantLink {
   subscriptions Subscription[]
   installations Installation[]
   usage         UsageReport[]
+  onboardings   TenantOnboarding[]
 
   @@unique([product, tenantRef], map: "uq_tenant_product_ref")
   @@index([customerId], map: "ix_tenant_customer")
@@ -155,8 +200,9 @@ model PlanVersion {
   publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
   retiredAt     DateTime? @map("retired_at") @db.Timestamptz(6)
 
-  plan          Plan           @relation(fields: [planId], references: [id], onDelete: Restrict)
+  plan          Plan               @relation(fields: [planId], references: [id], onDelete: Restrict)
   subscriptions Subscription[]
+  onboardings   TenantOnboarding[]
 
   @@unique([planId, version], map: "uq_plan_version")
   @@map("plan_version")

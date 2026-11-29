@@ -147,6 +147,26 @@ Answers `200 { "accepted", "duplicates", "rejected" }`. A point for a tenant out
 deployment is counted as rejected and not stored, without saying whether the tenant exists. Usage
 is informational: products enforce their own limits.
 
+### `GET /products/{product}/onboardings` and `POST /products/{product}/onboardings/{id}`
+
+A new school in one action (School walkthrough H-1). The deployment asks, with its own credential,
+what it has been asked to make: `200 { "items": [ { "id", "tenant": { "slug", "name" },
+"organisation", "administrator": { "email", "firstName", "lastName" } } ] }`, at most 10, oldest
+first, **its own deployment's requests only**. It makes them (School: the school and its principal,
+the school's own Identity organisation, the principal's invitation) and reports each:
+
+```json
+{ "outcome": "done", "tenantId": "<the product's own tenant id>", "invitation": "invited" }
+{ "outcome": "failed", "reason": "ORGANISATION_TAKEN" }
+```
+
+`done` links that tenant to the request's customer and deployment (never one already linked to
+another customer: `409 TENANT_LINKED_ELSEWHERE`), starts the subscription that was asked for, and
+clears the principal's address. Repeating the same `done` is answered the same; a request is listed
+until it is reported. `invitation` is one of `invited`, `reinvited`, `exists`, `company-sign-in`,
+`disabled`, `recently`, `refused`, `unavailable`; `reason` is an `UPPER_CASE` code, never text.
+`404` for another deployment's request or another product.
+
 ## Operators
 
 Lists accept the paging parameters above. Every change is audited in the same transaction.
@@ -162,6 +182,19 @@ Lists accept the paging parameters above. Every change is audited in the same tr
 | `POST /admin/customers/{id}/tenants` | customers:write | `product`, `tenantRef`, `deploymentType` (`SAAS` needs `deploymentId`; `ON_PREMISES` has none), `displayName` — **or** `sightingId` and an optional `displayName`, which takes the product, identifier and deployment from the sighting |
 | `GET /admin/tenant-sightings`        | customers:read  | `product` — tenants a deployment asked about that no customer holds yet, most recently seen first                                                                                                                                       |
 | `GET /admin/tenants`                 | customers:read  | `product`, `search`                                                                                                                                                                                                                     |
+
+### New school (one action)
+
+| Route                                | Permission                              | Body / query                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /admin/onboardings`            | customers:write and subscriptions:write | `product` (`school`), `deploymentId`, `customerId` **or** `customer` (`name`, `country?`, `contactEmail?`, `legalName?`), `tenant` (`slug`, `name`), `organisation?` (default the slug; `munaxa…` and reserved words refused), `administrator` (`email`, `firstName?`, `lastName?`), `plan?` (`planVersionId`, `start` `TRIAL`/`ACTIVE`) |
+| `GET /admin/onboardings`             | customers:read                          | `status` (`PENDING`/`DONE`/`FAILED`) — with customer, deployment and plan                                                                                                                                                                                                                                                                |
+| `POST /admin/onboardings/{id}/retry` | customers:write                         | — a `FAILED` request back to `PENDING`                                                                                                                                                                                                                                                                                                   |
+
+A school code and an organisation are each asked for once per product (`409 ONBOARDING_EXISTS`). The
+customer (when new) and the request are made in one transaction; the tenant link and subscription
+are made when the deployment reports the tenant. Audit: `control.onboarding.requested`,
+`.retried`, `.completed`, `.failed`.
 
 ### Catalogue
 

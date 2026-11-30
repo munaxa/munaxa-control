@@ -6,7 +6,7 @@ import type { OperatorPrincipal, ServicePrincipal } from '../auth/principal';
 import { actorOf } from '../auth/principal';
 import { AppError, conflict, invalid, notFound } from '../core/errors';
 import { newId } from '../core/ids';
-import { PrismaService } from '../core/prisma.service';
+import { PrismaService, type Transaction } from '../core/prisma.service';
 import type { Product } from '../core/products';
 import { CustomersService, type CustomerInput } from '../customers/customers.service';
 import { LICENCE_SIGNER, type LicenceSigner } from '../licensing/licence-signer';
@@ -166,6 +166,31 @@ export class OnboardingService {
 
   /** The operator's one action. Creates the customer too when asked; nothing else happens here. */
   async request(principal: OperatorPrincipal, input: OnboardingRequest, requestId?: string) {
+    try {
+      return await this.prisma.$transaction((tx) =>
+        this.requestIn(tx, principal, input, requestId),
+      );
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw conflict(
+          'ONBOARDING_EXISTS',
+          'A new school with that code or organisation was already asked for.',
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * {@link request} inside the caller's transaction: the guided customer setup asks for a school in
+   * the same transaction that links the customer's Docs or Work, so all of it happens or none.
+   */
+  async requestIn(
+    tx: Transaction,
+    principal: OperatorPrincipal,
+    input: OnboardingRequest,
+    requestId?: string,
+  ) {
     if (!ONBOARDING_PRODUCTS.includes(input.product)) {
       throw invalid(`New ${input.product} tenants are not made this way yet.`);
     }
@@ -194,142 +219,139 @@ export class OnboardingService {
         { field: 'organisation' },
       );
     }
-    try {
-      return await this.prisma.$transaction(async (tx) => {
-        const deployment = await tx.productDeployment.findUnique({
-          where: { id: input.deploymentId },
-        });
-        if (deployment === null) throw notFound('The deployment');
-        if (deployment.product !== input.product) {
-          throw invalid(`Deployment ${deployment.name} serves ${deployment.product}.`);
-        }
-        if (input.plan !== undefined) {
-          const version = await tx.planVersion.findUnique({
-            where: { id: input.plan.planVersionId },
-            include: { plan: true },
-          });
-          if (version === null) throw notFound('The plan version');
-          if (version.plan.product !== input.product) {
-            throw invalid(`That plan is for ${version.plan.product}.`);
-          }
-          if (version.state !== 'PUBLISHED') {
-            throw conflict(
-              'PLAN_VERSION_NOT_PUBLISHED',
-              'Only a published plan version can be sold.',
-            );
-          }
-          if (input.plan.start === 'TRIAL' && version.trialDays <= 0) {
-            throw invalid('This plan version offers no trial.');
-          }
-          if (input.plan.start === 'ACTIVE' && version.billingPeriod === null) {
-            throw invalid(
-              'This plan version has no billing period; start it from the subscription page.',
-            );
-          }
-        }
-
-        let customerId = input.customerId;
-        if (customerId === undefined) {
-          const created = await tx.customer.create({
-            data: {
-              id: newId(),
-              name: input.customer!.name,
-              legalName: input.customer!.legalName ?? null,
-              country: input.customer!.country ?? null,
-              contactEmail: input.customer!.contactEmail ?? null,
-              createdBy: actorOf(principal),
-            },
-          });
-          customerId = created.id;
-          await this.audit.record(
-            tx,
-            principal,
-            {
-              action: AuditAction.CUSTOMER_CREATED,
-              customerId,
-              payload: { name: created.name, source: 'ONBOARDING' },
-            },
-            requestId,
-          );
-        } else {
-          const customer = await tx.customer.findUnique({ where: { id: customerId } });
-          if (customer === null) throw notFound('The customer');
-          if (customer.status !== 'ACTIVE') {
-            throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
-          }
-        }
-        if (existingOrganisation) {
-          // Joining an existing organisation lets this product's deployment serve everybody in it,
-          // so it is approved only for a customer that already has Docs or Work, and never for an
-          // organisation another customer's request named (security review of ADR-0011, finding 1).
-          const products = await tx.tenantLink.count({
-            where: { customerId, product: { in: ['docs', 'work'] } },
-          });
-          if (products === 0) {
-            throw invalid(
-              'This customer has no Docs or Work tenant, so it has no organisation to join yet.',
-              { field: 'existingOrganisation' },
-            );
-          }
-          const elsewhere = await tx.tenantOnboarding.findFirst({
-            where: { organisation, customerId: { not: customerId } },
-            select: { id: true },
-          });
-          if (elsewhere !== null) {
-            throw conflict(
-              'ORGANISATION_OF_ANOTHER_CUSTOMER',
-              "That organisation was asked for under another customer's name.",
-            );
-          }
-        }
-
-        const onboarding = await tx.tenantOnboarding.create({
-          data: {
-            id: newId(),
-            product: input.product,
-            deploymentId: deployment.id,
-            customerId,
-            tenantSlug: input.slug,
-            displayName: input.name,
-            organisation,
-            existingOrganisation,
-            adminEmail: input.administrator.email.trim().toLowerCase(),
-            adminFirstName: input.administrator.firstName ?? null,
-            adminLastName: input.administrator.lastName ?? null,
-            planVersionId: input.plan?.planVersionId ?? null,
-            start: input.plan?.start ?? null,
-            createdBy: actorOf(principal),
-          },
-        });
-        await this.audit.record(
-          tx,
-          principal,
-          {
-            action: AuditAction.ONBOARDING_REQUESTED,
-            customerId,
-            product: input.product,
-            payload: {
-              onboardingId: onboarding.id,
-              deploymentId: deployment.id,
-              slug: onboarding.tenantSlug,
-              organisation,
-              existingOrganisation,
-              planVersionId: onboarding.planVersionId,
-            },
-          },
-          requestId,
-        );
-        return onboarding;
+    const deployment = await tx.productDeployment.findUnique({
+      where: { id: input.deploymentId },
+    });
+    if (deployment === null) throw notFound('The deployment');
+    if (deployment.product !== input.product) {
+      throw invalid(`Deployment ${deployment.name} serves ${deployment.product}.`);
+    }
+    if (input.plan !== undefined) {
+      const version = await tx.planVersion.findUnique({
+        where: { id: input.plan.planVersionId },
+        include: { plan: true },
       });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        throw conflict(
-          'ONBOARDING_EXISTS',
-          'A new school with that code or organisation was already asked for.',
+      if (version === null) throw notFound('The plan version');
+      if (version.plan.product !== input.product) {
+        throw invalid(`That plan is for ${version.plan.product}.`);
+      }
+      if (version.state !== 'PUBLISHED') {
+        throw conflict('PLAN_VERSION_NOT_PUBLISHED', 'Only a published plan version can be sold.');
+      }
+      if (input.plan.start === 'TRIAL' && version.trialDays <= 0) {
+        throw invalid('This plan version offers no trial.');
+      }
+      if (input.plan.start === 'ACTIVE' && version.billingPeriod === null) {
+        throw invalid(
+          'This plan version has no billing period; start it from the subscription page.',
         );
       }
-      throw error;
     }
+
+    let customerId = input.customerId;
+    if (customerId === undefined) {
+      const created = await tx.customer.create({
+        data: {
+          id: newId(),
+          name: input.customer!.name,
+          legalName: input.customer!.legalName ?? null,
+          country: input.customer!.country ?? null,
+          contactEmail: input.customer!.contactEmail ?? null,
+          createdBy: actorOf(principal),
+        },
+      });
+      customerId = created.id;
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.CUSTOMER_CREATED,
+          customerId,
+          payload: { name: created.name, source: 'ONBOARDING' },
+        },
+        requestId,
+      );
+    } else {
+      const customer = await tx.customer.findUnique({ where: { id: customerId } });
+      if (customer === null) throw notFound('The customer');
+      if (customer.status !== 'ACTIVE') {
+        throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
+      }
+    }
+    if (existingOrganisation) {
+      // Joining an existing organisation lets this product's deployment serve everybody in it,
+      // so it is approved only for a customer that already has Docs or Work, and never for an
+      // organisation another customer's request named (security review of ADR-0011, finding 1).
+      const products = await tx.tenantLink.count({
+        where: { customerId, product: { in: ['docs', 'work'] } },
+      });
+      if (products === 0) {
+        throw invalid(
+          'This customer has no Docs or Work tenant, so it has no organisation to join yet.',
+          { field: 'existingOrganisation' },
+        );
+      }
+      const elsewhere = await tx.tenantOnboarding.findFirst({
+        where: { organisation, customerId: { not: customerId } },
+        select: { id: true },
+      });
+      if (elsewhere !== null) {
+        throw conflict(
+          'ORGANISATION_OF_ANOTHER_CUSTOMER',
+          "That organisation was asked for under another customer's name.",
+        );
+      }
+    }
+
+    // Asked for already: said in words here, as the unique keys would (a race still meets them).
+    const taken = await tx.tenantOnboarding.findFirst({
+      where: { product: input.product, OR: [{ tenantSlug: input.slug }, { organisation }] },
+      select: { id: true },
+    });
+    if (taken !== null) {
+      throw conflict(
+        'ONBOARDING_EXISTS',
+        'A new school with that code or organisation was already asked for.',
+      );
+    }
+
+    const onboarding = await tx.tenantOnboarding.create({
+      data: {
+        id: newId(),
+        product: input.product,
+        deploymentId: deployment.id,
+        customerId,
+        tenantSlug: input.slug,
+        displayName: input.name,
+        organisation,
+        existingOrganisation,
+        adminEmail: input.administrator.email.trim().toLowerCase(),
+        adminFirstName: input.administrator.firstName ?? null,
+        adminLastName: input.administrator.lastName ?? null,
+        planVersionId: input.plan?.planVersionId ?? null,
+        start: input.plan?.start ?? null,
+        createdBy: actorOf(principal),
+      },
+    });
+    await this.audit.record(
+      tx,
+      principal,
+      {
+        action: AuditAction.ONBOARDING_REQUESTED,
+        customerId,
+        product: input.product,
+        payload: {
+          onboardingId: onboarding.id,
+          deploymentId: deployment.id,
+          slug: onboarding.tenantSlug,
+          organisation,
+          existingOrganisation,
+          planVersionId: onboarding.planVersionId,
+        },
+      },
+      requestId,
+    );
+    return onboarding;
   }
 
   /** A failed request, asked for again. */

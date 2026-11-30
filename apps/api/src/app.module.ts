@@ -25,6 +25,8 @@ import { PrismaService } from './core/prisma.service';
 import { RateLimitGuard, RateLimiter } from './core/rate-limit';
 import { RequestIdMiddleware } from './core/request-id.middleware';
 import { CustomersController } from './customers/customers.controller';
+import { CustomerSetupController } from './customers/customer-setup.controller';
+import { CustomerSetupService } from './customers/customer-setup.service';
 import { CustomersService } from './customers/customers.service';
 import { TenantSightingsService } from './customers/tenant-sightings.service';
 import { EntitlementsService } from './entitlements/entitlements.service';
@@ -77,6 +79,7 @@ export class AppModule implements NestModule {
       controllers: [
         HealthController,
         CustomersController,
+        CustomerSetupController,
         CatalogueController,
         SubscriptionsController,
         LicensingAdminController,
@@ -112,6 +115,7 @@ export class AppModule implements NestModule {
         PrismaService,
         AuditService,
         CustomersService,
+        CustomerSetupService,
         TenantSightingsService,
         CatalogueService,
         SubscriptionsService,

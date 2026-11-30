@@ -140,84 +140,92 @@ export class SubscriptionsService {
   }
 
   create(principal: Principal, input: CreateSubscription, requestId?: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const tenant = await tx.tenantLink.findUnique({
-        where: { id: input.tenantLinkId },
-        include: { customer: true },
-      });
-      if (tenant === null) throw notFound('The tenant');
-      if (tenant.customer.status !== 'ACTIVE')
-        throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot be sold a subscription.');
-      const version = await this.sellable(tx, input.planVersionId, tenant.product);
+    return this.prisma.$transaction((tx) => this.createIn(tx, principal, input, requestId));
+  }
 
-      const startsAt = input.startsAt ?? this.clock.now();
-      let trialEndsAt: Date | null = null;
-      let expiresAt: Date | null = null;
-      if (input.start === 'TRIAL') {
-        if (version.trialDays <= 0) throw invalid('This plan version offers no trial.');
-        trialEndsAt = new Date(startsAt.getTime() + version.trialDays * DAY);
-      } else {
-        expiresAt = input.expiresAt ?? addPeriod(startsAt, version);
-        if (expiresAt === null)
-          throw invalid('This plan version has no billing period; state the term end.');
-        if (expiresAt <= startsAt) throw invalid('The term must end after it starts.');
-      }
-
-      const id = newId();
-      try {
-        await tx.subscription.create({
-          data: {
-            id,
-            tenantLinkId: tenant.id,
-            planVersionId: version.id,
-            status: input.start,
-            startsAt,
-            trialEndsAt,
-            expiresAt,
-            graceUntil:
-              expiresAt === null ? null : new Date(expiresAt.getTime() + version.graceDays * DAY),
-            createdBy: actorOf(principal),
-          },
-        });
-      } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-          throw conflict(
-            'SUBSCRIPTION_EXISTS',
-            'This tenant already has a live subscription. Change its plan instead.',
-          );
-        }
-        throw error;
-      }
-      await tx.subscriptionEvent.create({
-        data: {
-          subscriptionId: id,
-          event: 'CREATE',
-          fromStatus: null,
-          toStatus: input.start,
-          toPlanVersionId: version.id,
-          reason: input.reason ?? null,
-          actor: actorOf(principal),
-        },
-      });
-      await this.audit.record(
-        tx,
-        principal,
-        {
-          action: AuditAction.SUBSCRIPTION_CREATED,
-          customerId: tenant.customerId,
-          tenantLinkId: tenant.id,
-          product: tenant.product,
-          subscriptionId: id,
-          payload: {
-            status: input.start,
-            planVersionId: version.id,
-            expiresAt: expiresAt?.toISOString() ?? null,
-          },
-        },
-        requestId,
-      );
-      return id;
+  /** {@link create} inside the caller's transaction (a guided setup does several at once). */
+  async createIn(
+    tx: Transaction,
+    principal: Principal,
+    input: CreateSubscription,
+    requestId?: string,
+  ): Promise<string> {
+    const tenant = await tx.tenantLink.findUnique({
+      where: { id: input.tenantLinkId },
+      include: { customer: true },
     });
+    if (tenant === null) throw notFound('The tenant');
+    if (tenant.customer.status !== 'ACTIVE')
+      throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot be sold a subscription.');
+    const version = await this.sellable(tx, input.planVersionId, tenant.product);
+
+    const startsAt = input.startsAt ?? this.clock.now();
+    let trialEndsAt: Date | null = null;
+    let expiresAt: Date | null = null;
+    if (input.start === 'TRIAL') {
+      if (version.trialDays <= 0) throw invalid('This plan version offers no trial.');
+      trialEndsAt = new Date(startsAt.getTime() + version.trialDays * DAY);
+    } else {
+      expiresAt = input.expiresAt ?? addPeriod(startsAt, version);
+      if (expiresAt === null)
+        throw invalid('This plan version has no billing period; state the term end.');
+      if (expiresAt <= startsAt) throw invalid('The term must end after it starts.');
+    }
+
+    const id = newId();
+    try {
+      await tx.subscription.create({
+        data: {
+          id,
+          tenantLinkId: tenant.id,
+          planVersionId: version.id,
+          status: input.start,
+          startsAt,
+          trialEndsAt,
+          expiresAt,
+          graceUntil:
+            expiresAt === null ? null : new Date(expiresAt.getTime() + version.graceDays * DAY),
+          createdBy: actorOf(principal),
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw conflict(
+          'SUBSCRIPTION_EXISTS',
+          'This tenant already has a live subscription. Change its plan instead.',
+        );
+      }
+      throw error;
+    }
+    await tx.subscriptionEvent.create({
+      data: {
+        subscriptionId: id,
+        event: 'CREATE',
+        fromStatus: null,
+        toStatus: input.start,
+        toPlanVersionId: version.id,
+        reason: input.reason ?? null,
+        actor: actorOf(principal),
+      },
+    });
+    await this.audit.record(
+      tx,
+      principal,
+      {
+        action: AuditAction.SUBSCRIPTION_CREATED,
+        customerId: tenant.customerId,
+        tenantLinkId: tenant.id,
+        product: tenant.product,
+        subscriptionId: id,
+        payload: {
+          status: input.start,
+          planVersionId: version.id,
+          expiresAt: expiresAt?.toISOString() ?? null,
+        },
+      },
+      requestId,
+    );
+    return id;
   }
 
   transition(principal: Principal, id: string, request: TransitionRequest, requestId?: string) {

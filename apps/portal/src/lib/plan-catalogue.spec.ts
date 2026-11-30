@@ -76,6 +76,27 @@ describe('readTerms', () => {
     });
   });
 
+  it('takes a fraction of a GB where the product counts bytes, but not for a count', () => {
+    expect(
+      readTerms(
+        'docs',
+        form([
+          [limitField('users'), '5'],
+          [limitField('storage.bytes'), '0.5'],
+        ]),
+      ).limits,
+    ).toEqual({ users: 5, 'storage.bytes': BYTES_PER_GB / 2 });
+    expect(() =>
+      readTerms(
+        'docs',
+        form([
+          [limitField('users'), '2.5'],
+          [limitField('storage.bytes'), '1'],
+        ]),
+      ),
+    ).toThrow(/whole number/);
+  });
+
   it('reads Unlimited as null whatever the number says', () => {
     expect(readTerms('work', form([[unlimitedField('employees'), 'on']])).limits).toEqual({
       employees: null,
@@ -134,6 +155,13 @@ describe('initialTerms', () => {
       features: ['api.access'],
       limits: { users: null, 'storage.bytes': 5 },
       dropped: ['old.feature', 'seats'],
+    });
+  });
+
+  it('starts a limit the latest version left out at zero, which is what the product read', () => {
+    expect(initialTerms('docs', { features: [], limits: { users: 10 } }).limits).toEqual({
+      users: 10,
+      'storage.bytes': 0,
     });
   });
 });

@@ -302,9 +302,12 @@ export function initialTerms(
   const limits: Record<string, number | null> = {};
   for (const limit of catalogue.limits) {
     limits[limit.key] =
-      from !== undefined && limit.key in from.limits
-        ? toEntered(limit, from.limits[limit.key] ?? null)
-        : limit.defaultValue;
+      from === undefined
+        ? limit.defaultValue
+        : // A limit the version did not list was zero to the product, so it starts at zero here.
+          limit.key in from.limits
+          ? toEntered(limit, from.limits[limit.key] ?? null)
+          : 0;
   }
   const knownLimits = new Set(catalogue.limits.map((l) => l.key));
   return {
@@ -353,10 +356,16 @@ export function readTerms(
     const raw = data.get(limitField(limit.key));
     const text = typeof raw === 'string' ? raw.trim() : '';
     if (text === '') throw new FormInputError(`${limit.name}: enter a number, or tick Unlimited.`);
-    if (!/^\d+$/.test(text) || !Number.isSafeInteger(Number(text)))
-      throw new FormInputError(`${limit.name}: enter a whole number of 0 or more.`);
+    // Storage counted in bytes is entered in GB and may be a fraction of one, e.g. 0.5.
+    const pattern = limit.unit === 'bytes' ? /^\d+(\.\d+)?$/ : /^\d+$/;
+    if (!pattern.test(text) || !Number.isFinite(Number(text)))
+      throw new FormInputError(
+        limit.unit === 'bytes'
+          ? `${limit.name}: enter a number of GB, 0 or more.`
+          : `${limit.name}: enter a whole number of 0 or more.`,
+      );
     const entered = Number(text);
-    const stored = limit.unit === 'bytes' ? entered * BYTES_PER_GB : entered;
+    const stored = limit.unit === 'bytes' ? Math.round(entered * BYTES_PER_GB) : entered;
     if (!Number.isSafeInteger(stored))
       throw new FormInputError(`${limit.name}: ${text} is too large.`);
     limits[limit.key] = stored;

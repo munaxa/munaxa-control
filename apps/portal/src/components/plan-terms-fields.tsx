@@ -104,8 +104,8 @@ function LimitInput({
           name={limitField(limit.key)}
           type="number"
           min={0}
-          step={1}
-          inputMode="numeric"
+          step={limit.unit === 'bytes' ? 'any' : 1}
+          inputMode={limit.unit === 'bytes' ? 'decimal' : 'numeric'}
           defaultValue={initial ?? limit.defaultValue ?? ''}
           disabled={unlimited}
           required={!unlimited}

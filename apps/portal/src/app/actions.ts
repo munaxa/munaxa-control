@@ -262,12 +262,21 @@ export const createPlan = action(async (data, key) => {
     },
     key,
   );
-  await apiSend(
-    'POST',
-    `/admin/plans/${plan.id}/versions`,
-    terms,
-    key === undefined ? undefined : `${key}-v1`,
-  );
+  try {
+    await apiSend(
+      'POST',
+      `/admin/plans/${plan.id}/versions`,
+      terms,
+      key === undefined ? undefined : `${key}-v1`,
+    );
+  } catch (error) {
+    // The plan exists now: say so, so the operator finishes it on its page instead of making it twice.
+    if (!(error instanceof ApiError)) throw error;
+    revalidatePath('/plans');
+    return {
+      error: `The plan was created, but its first version was not: ${error.message} Open the plan in the list above and draft its version there.`,
+    };
+  }
   redirect(`/plans/${plan.id}`);
 });
 

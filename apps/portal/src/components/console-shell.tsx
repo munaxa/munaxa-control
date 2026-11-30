@@ -115,6 +115,17 @@ export function ConsoleShell({
                   description="Munaxa Group"
                   actions={[
                     {
+                      // One account can belong to several organisations (Identity ADR-0010):
+                      // Identity's own page lists them and moves the session.
+                      id: 'switch-organisation',
+                      label: 'Switch organisation',
+                      onSelect: () => {
+                        window.location.assign(
+                          `/api/auth/organisations?returnTo=${encodeURIComponent(window.location.pathname)}`,
+                        );
+                      },
+                    },
+                    {
                       id: 'sign-out',
                       label: 'Sign out',
                       destructive: true,

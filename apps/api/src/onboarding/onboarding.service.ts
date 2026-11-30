@@ -127,8 +127,16 @@ export class OnboardingService {
     @Inject(SubscriptionsService) private readonly subscriptions: SubscriptionsService,
   ) {}
 
-  list(query: { status?: string | undefined; limit: number; offset: number }) {
-    const where = query.status === undefined ? {} : { status: query.status };
+  list(query: {
+    status?: string | undefined;
+    customerId?: string | undefined;
+    limit: number;
+    offset: number;
+  }) {
+    const where = {
+      ...(query.status === undefined ? {} : { status: query.status }),
+      ...(query.customerId === undefined ? {} : { customerId: query.customerId }),
+    };
     return this.prisma.$transaction([
       this.prisma.tenantOnboarding.findMany({
         where,

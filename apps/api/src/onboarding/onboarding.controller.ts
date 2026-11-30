@@ -70,7 +70,10 @@ const requestBody = z
   })
   .strict();
 
-const listQuery = pageSchema.extend({ status: z.enum(['PENDING', 'DONE', 'FAILED']).optional() });
+const listQuery = pageSchema.extend({
+  status: z.enum(['PENDING', 'DONE', 'FAILED']).optional(),
+  customerId: z.string().uuid().optional(),
+});
 
 /** What the product says happened. Codes and outcomes only: never a message, address or secret. */
 const reportBody = z.discriminatedUnion('outcome', [

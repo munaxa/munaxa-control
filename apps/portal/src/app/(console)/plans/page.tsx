@@ -5,13 +5,11 @@ import {
   Badge,
   Card,
   CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  Field,
-  Input,
   Page,
   PageHeader,
-  Select,
   Table,
   TBody,
   TD,
@@ -21,6 +19,7 @@ import {
 } from '@munaxa/ui';
 
 import { ActionForm } from '@/components/action-form';
+import { NewPlanFields } from '@/components/plan-terms-fields';
 import { apiGet } from '@/lib/api';
 import { productName } from '@/lib/format';
 import type { Plan } from '@/lib/types';
@@ -77,25 +76,14 @@ export default async function PlansPage(): Promise<ReactNode> {
       <Card>
         <CardHeader>
           <CardTitle>New plan</CardTitle>
+          <CardDescription>
+            Pick the product, then tick what the plan includes. This creates the plan and its first
+            draft version; publish the draft on the plan&apos;s page to sell it.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <ActionForm action={createPlan} submitLabel="Create plan">
-            <Field label="Product" htmlFor="product" required>
-              <Select id="product" name="product" required>
-                <option value="school">Munaxa School</option>
-                <option value="work">Munaxa Work</option>
-                <option value="docs">Munaxa Docs</option>
-              </Select>
-            </Field>
-            <Field label="Code" htmlFor="code" hint="Lowercase, e.g. business" required>
-              <Input id="code" name="code" required pattern="[a-z][a-z0-9._\-]*" maxLength={64} />
-            </Field>
-            <Field label="Name" htmlFor="name" required>
-              <Input id="name" name="name" required maxLength={200} />
-            </Field>
-            <Field label="Description" htmlFor="description">
-              <Input id="description" name="description" maxLength={2000} />
-            </Field>
+            <NewPlanFields />
           </ActionForm>
         </CardContent>
       </Card>

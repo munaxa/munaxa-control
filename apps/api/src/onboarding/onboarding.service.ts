@@ -9,6 +9,7 @@ import { newId } from '../core/ids';
 import { PrismaService } from '../core/prisma.service';
 import type { Product } from '../core/products';
 import { CustomersService, type CustomerInput } from '../customers/customers.service';
+import { LICENCE_SIGNER, type LicenceSigner } from '../licensing/licence-signer';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 
 /**
@@ -34,6 +35,10 @@ import { SubscriptionsService } from '../subscriptions/subscriptions.service';
  *   credential's deployment and product.
  * - **One organisation per customer, never Munaxa's.** The organisation is the customer's own
  *   (default: the school code); a `munaxa…` key is refused here, by the database, and by Identity.
+ *   When the customer already has one (it uses Docs or Work), the operator says so and the school
+ *   joins it: the deployment collects, with the request, an approval this service signs for that
+ *   organisation and product, without which Identity never lets it serve an existing organisation
+ *   (Identity ADR-0011).
  * - **Personal data kept only as long as needed.** The principal's address is cleared when the
  *   school is made.
  * - **Idempotent.** The product's steps are each safe to repeat, and the request stays pending
@@ -49,6 +54,8 @@ export interface OnboardingRequest {
   readonly slug: string;
   readonly name: string;
   readonly organisation?: string | undefined;
+  /** The organisation is the customer's existing one (Docs or Work): Control approves School for it. */
+  readonly existingOrganisation?: boolean | undefined;
   readonly administrator: {
     readonly email: string;
     readonly firstName?: string | undefined;
@@ -83,6 +90,7 @@ const OPERATOR_VIEW = {
   tenantSlug: true,
   displayName: true,
   organisation: true,
+  existingOrganisation: true,
   start: true,
   status: true,
   failure: true,
@@ -118,6 +126,9 @@ export const isReservedOrganisation = (key: string): boolean =>
 
 const PENDING_PAGE = 10;
 
+/** How long an approval for an existing organisation lasts (Identity accepts at most 30 days). */
+export const APPROVAL_SECONDS = 7 * 24 * 60 * 60;
+
 @Injectable()
 export class OnboardingService {
   constructor(
@@ -125,6 +136,7 @@ export class OnboardingService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(CustomersService) private readonly customers: CustomersService,
     @Inject(SubscriptionsService) private readonly subscriptions: SubscriptionsService,
+    @Inject(LICENCE_SIGNER) private readonly signer: LicenceSigner,
   ) {}
 
   list(query: {
@@ -168,6 +180,16 @@ export class OnboardingService {
     }
     if ((input.customerId === undefined) === (input.customer === undefined)) {
       throw invalid('Name an existing customer or a new one, not both.');
+    }
+    const existingOrganisation = input.existingOrganisation === true;
+    if (
+      existingOrganisation &&
+      (input.customerId === undefined || input.organisation === undefined)
+    ) {
+      throw invalid(
+        "Name the existing customer and its organisation to add the school to the customer's organisation.",
+        { field: 'organisation' },
+      );
     }
     try {
       return await this.prisma.$transaction(async (tx) => {
@@ -243,6 +265,7 @@ export class OnboardingService {
             tenantSlug: input.slug,
             displayName: input.name,
             organisation,
+            existingOrganisation,
             adminEmail: input.administrator.email.trim().toLowerCase(),
             adminFirstName: input.administrator.firstName ?? null,
             adminLastName: input.administrator.lastName ?? null,
@@ -263,6 +286,7 @@ export class OnboardingService {
               deploymentId: deployment.id,
               slug: onboarding.tenantSlug,
               organisation,
+              existingOrganisation,
               planVersionId: onboarding.planVersionId,
             },
           },
@@ -320,16 +344,46 @@ export class OnboardingService {
       orderBy: { createdAt: 'asc' },
       take: PENDING_PAGE,
     });
-    return rows.map((row) => ({
-      id: row.id,
-      tenant: { slug: row.tenantSlug, name: row.displayName },
-      organisation: row.organisation,
-      administrator: {
-        email: row.adminEmail,
-        firstName: row.adminFirstName,
-        lastName: row.adminLastName,
-      },
-    }));
+    return Promise.all(
+      rows.map(async (row) => ({
+        id: row.id,
+        tenant: { slug: row.tenantSlug, name: row.displayName },
+        organisation: row.organisation,
+        ...(row.existingOrganisation && {
+          approval: await this.approve(row.organisation, row.product, row.id),
+        }),
+        administrator: {
+          email: row.adminEmail,
+          firstName: row.adminFirstName,
+          lastName: row.adminLastName,
+        },
+      })),
+    );
+  }
+
+  /**
+   * Munaxa Control's approval for `product` to serve the customer's existing `organisation`
+   * (Identity ADR-0011): a compact JWS signed with the licence key, whose public half Identity
+   * holds. Signed when the deployment collects the request, so it is fresh while the request waits;
+   * it names one organisation and one product and expires.
+   */
+  private approve(organisation: string, product: string, onboardingId: string): Promise<string> {
+    const now = Math.floor(Date.now() / 1_000);
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const body = encode({
+      typ: 'munaxa-organisation-approval',
+      iss: 'munaxa-control',
+      aud: 'munaxa-identity',
+      org: organisation,
+      product,
+      jti: onboardingId,
+      iat: now,
+      exp: now + APPROVAL_SECONDS,
+    });
+    return this.signer.sign((signer) => {
+      const head = encode({ alg: signer.algorithm, typ: 'JWT', kid: this.signer.kid });
+      return `${head}.${body}.${signer.sign(`${head}.${body}`).value}`;
+    });
   }
 
   /**

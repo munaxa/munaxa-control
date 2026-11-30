@@ -56,6 +56,8 @@ const requestBody = z
       .optional(),
     tenant: z.object({ slug, name: name(200) }).strict(),
     organisation: organisation.optional(),
+    /** The organisation is the customer's existing one (Docs or Work): School joins it. */
+    existingOrganisation: z.boolean().optional(),
     administrator: z
       .object({
         email: z.string().trim().email().max(254),
@@ -131,6 +133,7 @@ export class OnboardingAdminController {
         slug: body.tenant.slug,
         name: body.tenant.name,
         organisation: body.organisation,
+        existingOrganisation: body.existingOrganisation,
         administrator: body.administrator,
         plan: body.plan,
       },

@@ -28,7 +28,8 @@ import {
 import { ActionForm } from '@/components/action-form';
 import { StatusBadge } from '@/components/status-badge';
 import { apiGet } from '@/lib/api';
-import { formatDate, formatDateTime, formatLimit, productName } from '@/lib/format';
+import { formatDate, formatDateTime, productName } from '@/lib/format';
+import { describeLimit, featureName, limitName } from '@/lib/plan-catalogue';
 import type { Plan, SubscriptionDetail } from '@/lib/types';
 
 import { changePlan, issueLicence, revokeLicence, transitionSubscription } from '../../../actions';
@@ -162,15 +163,15 @@ export default async function SubscriptionPage({
                 <span className="text-muted-foreground">No paid features</span>
               ) : null}
               {s.entitlements.features.map((f) => (
-                <Badge key={f}>{f}</Badge>
+                <Badge key={f}>{featureName(s.tenant.product, f)}</Badge>
               ))}
             </div>
             <Table>
               <TBody>
                 {Object.entries(s.entitlements.limits).map(([key, value]) => (
                   <TR key={key}>
-                    <TD className="font-mono">{key}</TD>
-                    <TD className="text-end">{formatLimit(value)}</TD>
+                    <TD>{limitName(s.tenant.product, key)}</TD>
+                    <TD className="text-end">{describeLimit(s.tenant.product, key, value)}</TD>
                   </TR>
                 ))}
               </TBody>

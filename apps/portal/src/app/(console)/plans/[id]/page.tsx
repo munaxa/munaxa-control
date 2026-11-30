@@ -1,41 +1,32 @@
 import type { ReactNode } from 'react';
 
 import {
+  Alert,
   Badge,
   Card,
   CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
-  Field,
   Grid,
-  Input,
   Page,
   PageHeader,
-  Select,
   Table,
   TBody,
   TD,
   TR,
-  Textarea,
 } from '@munaxa/ui';
 
 import { ActionForm } from '@/components/action-form';
+import { PlanCommercialFields, PlanTermsFields } from '@/components/plan-terms-fields';
 import { apiGet } from '@/lib/api';
-import { formatDate, formatLimit, formatMoney, productName } from '@/lib/format';
+import { formatDate, formatMoney, productName } from '@/lib/format';
+import { describeLimit, featureName, initialTerms, limitName } from '@/lib/plan-catalogue';
 import type { Plan } from '@/lib/types';
 
 import { draftVersion, publishVersion, retireVersion } from '../../../actions';
 
 export const metadata = { title: 'Plan' };
-
-/** The keys each product's own catalogue defines, as a hint. The product owns them; this only lists them. */
-const KEY_HINTS: Readonly<Record<string, string>> = {
-  docs: 'Features: api.access, integration.webhooks, sso.federation, audit.stream, esignature. Limits: users, storage.bytes.',
-  school:
-    'Features: api, ai_assistant, sso, jofotara, advanced_reports, automation, white_label, … Limits: students, campuses, staff, storage_gb.',
-  work: 'See Munaxa Work ADR-0079 for its feature and limit keys.',
-};
 
 export default async function PlanPage({
   params,
@@ -46,6 +37,13 @@ export default async function PlanPage({
   const plan = await apiGet<
     Plan & { versions: (Plan['versions'][number] & { _count: { subscriptions: number } })[] }
   >(`/admin/plans/${id}`, `/plans/${id}`);
+
+  // A new version starts from the newest one, so changing one limit is one edit.
+  const latest = plan.versions.reduce<(typeof plan.versions)[number] | undefined>(
+    (newest, v) => (newest === undefined || v.version > newest.version ? v : newest),
+    undefined,
+  );
+  const start = initialTerms(plan.product, latest);
 
   return (
     <Page>
@@ -72,16 +70,19 @@ export default async function PlanPage({
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
               <div className="flex flex-wrap gap-2">
+                {v.features.length === 0 && (
+                  <span className="text-sm text-muted-foreground">No extra features</span>
+                )}
                 {v.features.map((f) => (
-                  <Badge key={f}>{f}</Badge>
+                  <Badge key={f}>{featureName(plan.product, f)}</Badge>
                 ))}
               </div>
               <Table>
                 <TBody>
                   {Object.entries(v.limits).map(([key, value]) => (
                     <TR key={key}>
-                      <TD className="font-mono">{key}</TD>
-                      <TD className="text-end">{formatLimit(value)}</TD>
+                      <TD>{limitName(plan.product, key)}</TD>
+                      <TD className="text-end">{describeLimit(plan.product, key, value)}</TD>
                     </TR>
                   ))}
                 </TBody>
@@ -114,50 +115,28 @@ export default async function PlanPage({
       <Card>
         <CardHeader>
           <CardTitle>Draft a new version</CardTitle>
-          <CardDescription>{KEY_HINTS[plan.product]}</CardDescription>
+          <CardDescription>
+            {latest === undefined
+              ? 'Tick what this version includes and set its limits.'
+              : `Starts from version ${latest.version}. Change what you need; published versions never change.`}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <ActionForm action={draftVersion} submitLabel="Create draft">
             <input type="hidden" name="planId" value={plan.id} />
-            <Field
-              label="Features"
-              htmlFor="features"
-              hint="Feature keys, separated by spaces or commas."
-            >
-              <Textarea id="features" name="features" rows={2} className="font-mono" />
-            </Field>
-            <Field
-              label="Limits"
-              htmlFor="limits"
-              hint="One per line: key=number or key=unlimited. A limit not listed is zero."
-            >
-              <Textarea id="limits" name="limits" rows={4} className="font-mono" />
-            </Field>
-            <Grid cols={{ base: 1, md: 3 }}>
-              <Field
-                label="List price (minor units)"
-                htmlFor="priceMinor"
-                hint="Informational. Nothing here charges."
-              >
-                <Input id="priceMinor" name="priceMinor" inputMode="numeric" />
-              </Field>
-              <Field label="Currency" htmlFor="currency">
-                <Input id="currency" name="currency" maxLength={3} placeholder="JOD" />
-              </Field>
-              <Field label="Billing period" htmlFor="billingPeriod">
-                <Select id="billingPeriod" name="billingPeriod" defaultValue="YEARLY">
-                  <option value="MONTHLY">Monthly</option>
-                  <option value="YEARLY">Yearly</option>
-                  <option value="">Bespoke term</option>
-                </Select>
-              </Field>
-              <Field label="Trial days" htmlFor="trialDays">
-                <Input id="trialDays" name="trialDays" inputMode="numeric" defaultValue="0" />
-              </Field>
-              <Field label="Grace days" htmlFor="graceDays">
-                <Input id="graceDays" name="graceDays" inputMode="numeric" defaultValue="14" />
-              </Field>
-            </Grid>
+            <input type="hidden" name="product" value={plan.product} />
+            {start.dropped.length > 0 && (
+              <Alert tone="warning">
+                Not carried over from version {latest?.version}, because {productName(plan.product)}{' '}
+                does not check them: {start.dropped.join(', ')}.
+              </Alert>
+            )}
+            <PlanTermsFields
+              product={plan.product}
+              initialFeatures={start.features}
+              initialLimits={start.limits}
+            />
+            <PlanCommercialFields />
           </ActionForm>
         </CardContent>
       </Card>

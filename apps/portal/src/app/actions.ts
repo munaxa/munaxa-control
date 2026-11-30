@@ -5,7 +5,8 @@ import { redirect } from 'next/navigation';
 
 import { ApiError, apiSend } from '@/lib/api';
 import { formString } from '@/lib/format';
-import { FormInputError, parseLimits, parseList } from '@/lib/forms';
+import { FormInputError } from '@/lib/forms';
+import { readTerms } from '@/lib/plan-catalogue';
 
 /**
  * Every mutation the portal can make. Each is a thin, typed call to the control API with the
@@ -231,12 +232,28 @@ export const revokeCredential = action(async (data, key) => {
 
 // --- Plans --------------------------------------------------------------------------------------
 
+/** Price, billing period, trial and grace, as the API takes them. */
+const commercialTerms = (data: FormData) => ({
+  priceMinor: optionalNumber(data, 'priceMinor') ?? null,
+  currency: formString(data, 'currency')?.toUpperCase() ?? null,
+  billingPeriod: formString(data, 'billingPeriod') ?? null,
+  trialDays: optionalNumber(data, 'trialDays') ?? 0,
+  graceDays: optionalNumber(data, 'graceDays') ?? 14,
+});
+
+/**
+ * A plan and its first draft version, in one form. The terms are read before anything is sent, so
+ * a mistake in them creates nothing. The version's call carries its own key derived from the form's,
+ * so a retry after a failed version replays the plan and tries the version again.
+ */
 export const createPlan = action(async (data, key) => {
+  const product = required(data, 'product');
+  const terms = { ...readTerms(product, data), ...commercialTerms(data) };
   const plan = await apiSend<{ id: string }>(
     'POST',
     '/admin/plans',
     {
-      product: required(data, 'product'),
+      product,
       code: required(data, 'code'),
       name: required(data, 'name'),
       ...(formString(data, 'description') !== undefined && {
@@ -245,24 +262,21 @@ export const createPlan = action(async (data, key) => {
     },
     key,
   );
+  await apiSend(
+    'POST',
+    `/admin/plans/${plan.id}/versions`,
+    terms,
+    key === undefined ? undefined : `${key}-v1`,
+  );
   redirect(`/plans/${plan.id}`);
 });
 
 export const draftVersion = action(async (data, key) => {
   const planId = required(data, 'planId');
-  const priceMinor = optionalNumber(data, 'priceMinor');
   await apiSend(
     'POST',
     `/admin/plans/${planId}/versions`,
-    {
-      features: parseList(formString(data, 'features')),
-      limits: parseLimits(formString(data, 'limits')),
-      priceMinor: priceMinor ?? null,
-      currency: formString(data, 'currency')?.toUpperCase() ?? null,
-      billingPeriod: formString(data, 'billingPeriod') ?? null,
-      trialDays: optionalNumber(data, 'trialDays') ?? 0,
-      graceDays: optionalNumber(data, 'graceDays') ?? 14,
-    },
+    { ...readTerms(required(data, 'product'), data), ...commercialTerms(data) },
     key,
   );
   revalidatePath(`/plans/${planId}`);

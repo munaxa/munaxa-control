@@ -14,6 +14,8 @@ import {
 import { productName } from '@/lib/format';
 import type { TenantSighting } from '@/lib/types';
 
+const ORGANISATION_KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
 const CHECKBOX =
   'mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40';
 
@@ -49,13 +51,19 @@ export function AppPicker({
   // A school can join only an organisation this customer's Docs or Work reported: those already
   // linked, and those picked on this form. The server checks the same.
   const joinable = [
-    ...new Set([
-      ...organisations,
-      ...(['docs', 'work'] as const)
-        .filter((app) => ticked[app] === true)
-        .map((app) => sightings.find((s) => s.id === picked[app])?.label ?? null)
-        .filter((label): label is string => label !== null && label !== ''),
-    ]),
+    ...new Set(
+      [
+        ...organisations,
+        ...(['docs', 'work'] as const)
+          .filter((app) => ticked[app] === true)
+          .map((app) => sightings.find((s) => s.id === picked[app])?.label ?? null)
+          .filter((label): label is string => label !== null),
+      ]
+        // Only names that are organisation keys (Docs reports its organisation's key; a free-text
+        // name could never be one), compared as the server compares them.
+        .map((label) => label.toLowerCase())
+        .filter((label) => ORGANISATION_KEY.test(label)),
+    ),
   ];
   return (
     <div className="flex flex-col gap-4">

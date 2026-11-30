@@ -267,6 +267,36 @@ describe('the guided new customer', () => {
       .expect(409);
     expect(taken.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
 
+    // Another customer's app named "petra" (linked by entered identifier, no sighting): refused too.
+    const petra = await post<{ id: string }>('/admin/customers', { name: 'Petra' });
+    await post(`/admin/customers/${petra.id}/tenants`, {
+      product: 'docs',
+      tenantRef: 'docs-tenant-9',
+      deploymentType: 'SAAS',
+      deploymentId: w.docs.id,
+      displayName: 'Petra',
+    });
+    await h.http
+      .get('/api/v1/products/docs/tenants/docs-tenant-3/entitlements')
+      .set({ ...w.docs.token, 'munaxa-tenant-label': 'Petra' })
+      .expect(404);
+    let third: { id: string; tenantRef: string }[] = [];
+    for (let attempt = 0; attempt < 50 && third.length === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      third = (
+        (await h.http.get('/api/v1/admin/tenant-sightings?product=docs').set(admin())).body as {
+          id: string;
+          tenantRef: string;
+        }[]
+      ).filter((s) => s.tenantRef === 'docs-tenant-3');
+    }
+    const named = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({ customer, apps: [{ product: 'docs', sightingId: third[0]!.id }, school('petra')] })
+      .expect(409);
+    expect(named.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
+
     // The customer page shows each app's reported name.
     const detail = await h.http.get(`/api/v1/admin/customers/${other.id}`).set(admin());
     expect(detail.body.tenants[0].reportedLabel).toBe('al-noor');

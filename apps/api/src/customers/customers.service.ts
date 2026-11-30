@@ -85,18 +85,28 @@ export class CustomersService {
     // portal offers it when a school joins the customer's organisation.
     const sightings = await this.prisma.tenantSighting.findMany({
       where: {
-        OR: customer.tenants.map((t) => ({ product: t.product, tenantRef: t.tenantRef })),
+        OR: customer.tenants
+          .filter((t) => t.deploymentId !== null)
+          .map((t) => ({
+            product: t.product,
+            tenantRef: t.tenantRef,
+            deploymentId: t.deploymentId!,
+          })),
         label: { not: null },
       },
-      select: { product: true, tenantRef: true, label: true },
+      select: { product: true, tenantRef: true, deploymentId: true, label: true },
     });
     return {
       ...customer,
       tenants: customer.tenants.map((t) => ({
         ...t,
         reportedLabel:
-          sightings.find((s) => s.product === t.product && s.tenantRef === t.tenantRef)?.label ??
-          null,
+          sightings.find(
+            (s) =>
+              s.product === t.product &&
+              s.tenantRef === t.tenantRef &&
+              s.deploymentId === t.deploymentId,
+          )?.label ?? null,
       })),
     };
   }

@@ -206,7 +206,10 @@ export class CustomerSetupService {
     customerId: string,
     organisation: string | undefined,
   ): Promise<void> {
-    const reported = await this.reportedOrganisations(tx);
+    const reported = (await this.reportedOrganisations(tx)).map((r) => ({
+      customerId: r.customerId,
+      label: r.label.toLowerCase(),
+    }));
     const own = reported.filter((r) => r.customerId === customerId).map((r) => r.label);
     if (organisation === undefined || !own.includes(organisation)) {
       throw invalid(
@@ -216,7 +219,16 @@ export class CustomerSetupService {
         { field: 'organisation' },
       );
     }
-    if (reported.some((r) => r.label === organisation && r.customerId !== customerId)) {
+    // Another customer's: reported for its Docs or Work, or named by one of its apps, however the
+    // app was linked (by sighting or by an entered identifier).
+    const elsewhere = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM tenant_link
+      WHERE customer_id <> ${customerId}::uuid
+        AND (lower(tenant_ref) = ${organisation} OR lower(display_name) = ${organisation})`;
+    if (
+      reported.some((r) => r.label === organisation && r.customerId !== customerId) ||
+      Number(elsewhere[0]?.n ?? 0) > 0
+    ) {
       throw conflict(
         'ORGANISATION_OF_ANOTHER_CUSTOMER',
         "That organisation was reported for another customer's Docs or Work.",
@@ -229,7 +241,8 @@ export class CustomerSetupService {
     return tx.$queryRaw<{ customerId: string; label: string }[]>`
       SELECT l.customer_id::text AS "customerId", s.label AS label
       FROM tenant_link l
-      JOIN tenant_sighting s ON s.product = l.product AND s.tenant_ref = l.tenant_ref
+      JOIN tenant_sighting s
+        ON s.product = l.product AND s.tenant_ref = l.tenant_ref AND s.deployment_id = l.deployment_id
       WHERE l.product IN ('docs', 'work') AND s.label IS NOT NULL`;
   }
 

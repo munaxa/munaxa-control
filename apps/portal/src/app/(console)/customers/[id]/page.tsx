@@ -25,14 +25,28 @@ import { ActionForm } from '@/components/action-form';
 import { StatusBadge } from '@/components/status-badge';
 import { apiGet } from '@/lib/api';
 import { formatDate, formatDateTime, productName } from '@/lib/format';
-import type { CustomerDetail, Deployment, Plan, TenantSighting } from '@/lib/types';
+import type { CustomerDetail, Deployment, Onboarding, Plan, TenantSighting } from '@/lib/types';
 
 import {
   createSubscription,
   linkTenant,
   registerInstallation,
+  requestNewSchool,
+  retryNewSchool,
   setCustomerStatus,
 } from '../../../actions';
+
+/** What the principal's invitation came to, in words. */
+const INVITATION: Record<string, string> = {
+  invited: 'Invitation emailed',
+  reinvited: 'Invitation emailed again',
+  exists: 'Already has a Munaxa account',
+  'company-sign-in': 'Signs in with Microsoft or Google',
+  disabled: 'Munaxa account is disabled',
+  recently: 'Invited a few minutes ago',
+  refused: 'Address refused by Munaxa sign-in',
+  unavailable: 'Invitation not sent yet (email unavailable)',
+};
 
 export const metadata = { title: 'Customer' };
 
@@ -42,12 +56,16 @@ export default async function CustomerPage({
   params: Promise<{ id: string }>;
 }): Promise<ReactNode> {
   const { id } = await params;
-  const [customer, deployments, plans, sightings] = await Promise.all([
+  const [customer, deployments, plans, sightings, onboardings] = await Promise.all([
     apiGet<CustomerDetail>(`/admin/customers/${id}`, `/customers/${id}`),
     apiGet<Deployment[]>('/admin/deployments'),
     apiGet<Plan[]>('/admin/plans'),
     apiGet<TenantSighting[]>('/admin/tenant-sightings'),
+    apiGet<{ items: Onboarding[] }>(`/admin/onboardings?customerId=${id}&limit=50`),
   ]);
+  const schoolDeployments = deployments.filter((d) => d.product === 'school');
+  // Finished ones are tenants above; only what is still on its way, or failed, is shown here.
+  const schoolsUnderway = onboardings.items.filter((o) => o.status !== 'DONE');
   const sellable = plans.flatMap((p) =>
     p.versions
       .filter((v) => v.state === 'PUBLISHED')
@@ -198,6 +216,123 @@ export default async function CustomerPage({
           </Card>
         );
       })}
+
+      {customer.status === 'ACTIVE' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Add a Munaxa School tenant</CardTitle>
+            <CardDescription>
+              The School deployment creates the school, its principal, the school&apos;s Munaxa
+              organisation and the principal&apos;s invitation; within a minute the school appears
+              above as this customer&apos;s tenant, and its subscription is added there, as for Docs
+              and Work.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {schoolsUnderway.length > 0 && (
+              <Table>
+                <THead>
+                  <TR>
+                    <TH>School</TH>
+                    <TH>Organisation</TH>
+                    <TH>Status</TH>
+                    <TH>Principal</TH>
+                    <TH>Asked</TH>
+                  </TR>
+                </THead>
+                <TBody>
+                  {schoolsUnderway.map((o) => (
+                    <TR key={o.id}>
+                      <TD>
+                        {o.displayName} <span className="font-mono">({o.tenantSlug})</span>
+                      </TD>
+                      <TD className="font-mono">{o.organisation}</TD>
+                      <TD>
+                        {o.status === 'PENDING' ? (
+                          <Badge tone="muted">Waiting for School</Badge>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            <Badge tone="danger">Failed</Badge>
+                            <span className="font-mono text-xs">{o.failure}</span>
+                            <ActionForm
+                              action={retryNewSchool}
+                              submitLabel="Try again"
+                              tone="outline"
+                            >
+                              <input type="hidden" name="onboardingId" value={o.id} />
+                              <input type="hidden" name="customerId" value={customer.id} />
+                            </ActionForm>
+                          </div>
+                        )}
+                      </TD>
+                      <TD>
+                        {o.invitation === null ? '' : (INVITATION[o.invitation] ?? o.invitation)}
+                      </TD>
+                      <TD>{formatDateTime(o.createdAt)}</TD>
+                    </TR>
+                  ))}
+                </TBody>
+              </Table>
+            )}
+            {schoolDeployments.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Add a School deployment and give it a credential first (Deployments).
+              </p>
+            ) : (
+              <ActionForm action={requestNewSchool} submitLabel="Create school">
+                <input type="hidden" name="customerId" value={customer.id} />
+                <Field label="School name" htmlFor="schoolName" required>
+                  <Input id="schoolName" name="schoolName" required maxLength={200} />
+                </Field>
+                <Field
+                  label="School code"
+                  htmlFor="slug"
+                  required
+                  hint="What staff type on the sign-in page, for example al-noor"
+                >
+                  <Input
+                    id="slug"
+                    name="slug"
+                    required
+                    maxLength={64}
+                    pattern="[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?"
+                  />
+                </Field>
+                <Field
+                  label="Munaxa organisation"
+                  htmlFor="organisation"
+                  hint="Leave empty to use the school code"
+                >
+                  <Input
+                    id="organisation"
+                    name="organisation"
+                    maxLength={64}
+                    pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]"
+                  />
+                </Field>
+                <Field label="Principal's email" htmlFor="adminEmail" required>
+                  <Input id="adminEmail" name="adminEmail" type="email" required maxLength={254} />
+                </Field>
+                <Field label="Principal's first name" htmlFor="adminFirstName">
+                  <Input id="adminFirstName" name="adminFirstName" maxLength={100} />
+                </Field>
+                <Field label="Principal's last name" htmlFor="adminLastName">
+                  <Input id="adminLastName" name="adminLastName" maxLength={100} />
+                </Field>
+                <Field label="School deployment" htmlFor="schoolDeploymentId" required>
+                  <Select id="schoolDeploymentId" name="deploymentId" required>
+                    {schoolDeployments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </ActionForm>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {customer.status === 'ACTIVE' && (
         <Card>

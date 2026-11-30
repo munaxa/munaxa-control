@@ -5,7 +5,7 @@ import { ConsoleShell, type Destination } from '@/components/console-shell';
 import { accessToken, operatorFrom, signInPath } from '@/lib/session';
 
 /** What an operator sees in the rail, from the permissions their token carries. */
-const DESTINATIONS: readonly (Destination & { readonly requires: string })[] = [
+const DESTINATIONS: readonly (Destination & { readonly requires: string | null })[] = [
   { href: '/', label: 'Dashboard', icon: 'home', requires: 'control:subscriptions:read' },
   { href: '/customers', label: 'Customers', icon: 'customers', requires: 'control:customers:read' },
   {
@@ -29,6 +29,7 @@ const DESTINATIONS: readonly (Destination & { readonly requires: string })[] = [
   },
   { href: '/reports', label: 'Reports', icon: 'reports', requires: 'control:subscriptions:read' },
   { href: '/audit', label: 'Audit', icon: 'audit', requires: 'control:audit:read' },
+  { href: '/help', label: 'How Control works', icon: 'help', requires: null },
 ];
 
 export default async function ConsoleLayout({
@@ -41,9 +42,9 @@ export default async function ConsoleLayout({
   if (token === undefined) redirect(signInPath('/'));
   const operator = operatorFrom(token);
   if (operator === null) redirect(signInPath('/'));
-  const destinations = DESTINATIONS.filter((d) => operator.permissions.has(d.requires)).map(
-    ({ requires: _r, ...d }) => d,
-  );
+  const destinations = DESTINATIONS.filter(
+    (d) => d.requires === null || operator.permissions.has(d.requires),
+  ).map(({ requires: _r, ...d }) => d);
 
   return (
     <ConsoleShell destinations={destinations} operator={operator.subject}>

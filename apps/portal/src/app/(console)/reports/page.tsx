@@ -25,7 +25,7 @@ export default async function ReportsPage(): Promise<ReactNode> {
     <Page>
       <PageHeader
         title="Reports"
-        description="Renewals to chase, and subscriptions already behind."
+        description="Subscriptions ending soon, to renew, and ones already overdue."
       />
       <Card>
         <CardHeader>

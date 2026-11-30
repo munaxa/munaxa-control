@@ -187,6 +187,20 @@ Lists accept the paging parameters above. Every change is audited in the same tr
 | `GET /admin/tenant-sightings`        | customers:read  | `product` — tenants a deployment asked about that no customer holds yet, most recently seen first                                                                                                                                       |
 | `GET /admin/tenants`                 | customers:read  | `product`, `search`                                                                                                                                                                                                                     |
 
+### A customer and its apps in one step (the guided "New customer")
+
+| Route                             | Permission                              | Body                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /admin/customers/setup`     | customers:write and subscriptions:write | `customer` (as `POST /admin/customers`), `apps[]` (at most one per product): `{ product: docs\|work, sightingId, displayName?, plan? }` links the organisation the product reported; `{ product: school, deploymentId?, tenant, organisation?, existingOrganisation?, administrator, plan? }` asks for a school as `POST /admin/onboardings` does. `plan` is `{ planVersionId, start }` |
+| `POST /admin/customers/{id}/apps` | customers:write and subscriptions:write | `apps[]` (one or more), as above, for an existing customer                                                                                                                                                                                                                                                                                                                              |
+
+All of it happens in **one transaction**: a refusal anywhere (a plan without a trial, an organisation another
+customer holds) leaves nothing created. Each step makes the same checks and audit entries as its own route.
+Docs and Work are linked before the school is asked for, so a school joining the customer's existing
+organisation finds the Docs or Work link that allows it. `deploymentId` for School may be left out when there is
+exactly one School deployment. A Docs or Work organisation the product reported no name for is named after the
+customer. Answers `{ customerId, tenants: [{ product, tenantLinkId, subscriptionId }], onboardings: [{ product, onboardingId }] }`.
+
 ### A School tenant for a customer (one action)
 
 | Route                                | Permission                              | Body / query                                                                                                                                                                                                                                                                                                                                                                                                                                    |

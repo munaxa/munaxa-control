@@ -129,16 +129,23 @@ describe('the guided new customer', () => {
       .set(admin())
       .expect(200);
     expect(detail.body.name).toBe('Al Noor Group');
+    type Linked = {
+      product: string;
+      tenantRef: string;
+      displayName: string;
+      subscriptions: { status: string }[];
+    };
     const byProduct = Object.fromEntries(
-      (detail.body.tenants as { product: string }[]).map((t) => [t.product, t]),
-    ) as Record<
-      string,
-      { tenantRef: string; displayName: string; subscriptions: { status: string }[] }
-    >;
+      (detail.body.tenants as Linked[]).map((t) => [t.product, t]),
+    );
     // Picked, not typed: the identifier is the one the product reported, the name its label.
     expect(byProduct['docs']).toMatchObject({ tenantRef: 'docs-tenant-1', displayName: 'al-noor' });
     expect(byProduct['docs']!.subscriptions.map((s) => s.status)).toEqual(['TRIAL']);
-    expect(byProduct['work']).toMatchObject({ tenantRef: 'work-tenant-1' });
+    // Work reported no name for it: it is shown by the customer's name, not its identifier.
+    expect(byProduct['work']).toMatchObject({
+      tenantRef: 'work-tenant-1',
+      displayName: 'Al Noor Group',
+    });
     expect(byProduct['work']!.subscriptions.map((s) => s.status)).toEqual(['ACTIVE']);
 
     // The school: asked for, joining the customer's organisation the Docs link allows, with its plan.

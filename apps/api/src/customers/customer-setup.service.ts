@@ -106,6 +106,9 @@ export class CustomerSetupService {
     apps: readonly SetupApp[],
     requestId?: string,
   ): Promise<SetupResult> {
+    const customerName = async () =>
+      (await tx.customer.findUnique({ where: { id: customerId }, select: { name: true } }))?.name ??
+      customerId;
     const tenants: { product: Product; tenantLinkId: string; subscriptionId: string | null }[] = [];
     const onboardings: { product: Product; onboardingId: string }[] = [];
     // Docs and Work first: a school joining the customer's organisation needs one of them linked.
@@ -160,7 +163,8 @@ export class CustomerSetupService {
           tenantRef: sighting.tenantRef,
           deploymentType: 'SAAS',
           deploymentId: sighting.deploymentId,
-          displayName: app.displayName ?? sighting.label ?? sighting.tenantRef,
+          // The product's own name for it; failing that the customer's, never a bare identifier.
+          displayName: app.displayName ?? sighting.label ?? (await customerName()),
         },
         requestId,
         sighting.id,

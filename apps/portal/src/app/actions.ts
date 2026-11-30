@@ -6,6 +6,7 @@ import { redirect } from 'next/navigation';
 import { ApiError, apiSend } from '@/lib/api';
 import { formString } from '@/lib/format';
 import { FormInputError } from '@/lib/forms';
+import { readApps } from '@/lib/customer-setup';
 import { readTerms } from '@/lib/plan-catalogue';
 
 /**
@@ -70,58 +71,53 @@ function action(
 
 // --- Customers ---------------------------------------------------------------------------------
 
-export const createCustomer = action(async (data, key) => {
-  const customer = await apiSend<{ id: string }>(
+// --- The guided flow: a customer and its apps in one step -----------------------------------------
+
+/** What the customer page says after a guided step, so the operator sees what happened. */
+const setupNotice = (result: { tenants: unknown[]; onboardings: unknown[] }): string =>
+  result.onboardings.length > 0
+    ? 'school-requested'
+    : result.tenants.length > 0
+      ? 'apps-added'
+      : 'created';
+
+export const setUpCustomer = action(async (data, key) => {
+  const country = formString(data, 'country');
+  const result = await apiSend<{ customerId: string; tenants: unknown[]; onboardings: unknown[] }>(
     'POST',
-    '/admin/customers',
+    '/admin/customers/setup',
     {
-      name: required(data, 'name'),
-      ...(formString(data, 'legalName') !== undefined && {
-        legalName: formString(data, 'legalName'),
-      }),
-      ...(formString(data, 'country') !== undefined && {
-        country: formString(data, 'country')?.toUpperCase(),
-      }),
-      ...(formString(data, 'contactEmail') !== undefined && {
-        contactEmail: formString(data, 'contactEmail'),
-      }),
+      customer: {
+        name: required(data, 'name'),
+        ...(formString(data, 'legalName') !== undefined && {
+          legalName: formString(data, 'legalName'),
+        }),
+        ...(country !== undefined && { country: country.toUpperCase() }),
+        ...(formString(data, 'contactEmail') !== undefined && {
+          contactEmail: formString(data, 'contactEmail'),
+        }),
+      },
+      apps: readApps(data),
     },
     key,
   );
-  redirect(`/customers/${customer.id}`);
+  redirect(`/customers/${result.customerId}?done=${setupNotice(result)}`);
+});
+
+export const addApps = action(async (data, key) => {
+  const customerId = required(data, 'customerId');
+  const apps = readApps(data);
+  if (apps.length === 0) throw new FormInputError('Tick at least one app to add.');
+  const result = await apiSend<{ tenants: unknown[]; onboardings: unknown[] }>(
+    'POST',
+    `/admin/customers/${customerId}/apps`,
+    { apps },
+    key,
+  );
+  redirect(`/customers/${customerId}?done=${setupNotice(result)}`);
 });
 
 // --- A School tenant for a customer (School walkthrough H-1), on the customer's page like Docs and Work
-
-export const requestNewSchool = action(async (data, key) => {
-  const customerId = required(data, 'customerId');
-  const organisation = formString(data, 'organisation');
-  const firstName = formString(data, 'adminFirstName');
-  const lastName = formString(data, 'adminLastName');
-  await apiSend(
-    'POST',
-    '/admin/onboardings',
-    {
-      product: 'school',
-      deploymentId: required(data, 'deploymentId'),
-      customerId,
-      tenant: { slug: required(data, 'slug').toLowerCase(), name: required(data, 'schoolName') },
-      ...(organisation !== undefined && { organisation: organisation.toLowerCase() }),
-      ...(data.get('existingOrganisation') === 'on' && { existingOrganisation: true }),
-      administrator: {
-        email: required(data, 'adminEmail'),
-        ...(firstName !== undefined && { firstName }),
-        ...(lastName !== undefined && { lastName }),
-      },
-    },
-    key,
-  );
-  revalidatePath(`/customers/${customerId}`);
-  return {
-    message:
-      "Asked for. The School deployment makes the school, its Munaxa organisation and the principal's invitation within a minute; it then appears on this page as a tenant, ready for a subscription.",
-  };
-});
 
 export const retryNewSchool = action(async (data, key) => {
   await apiSend('POST', `/admin/onboardings/${required(data, 'onboardingId')}/retry`, {}, key);
@@ -307,6 +303,8 @@ export const createSubscription = action(async (data, key) => {
     },
     key,
   );
+  const customerId = formString(data, 'customerId');
+  if (customerId !== undefined) redirect(`/customers/${customerId}?done=subscription-started`);
   redirect(`/subscriptions/${subscription.id}`);
 });
 

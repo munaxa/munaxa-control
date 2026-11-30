@@ -1,6 +1,13 @@
 'use client';
 
-import { type ReactNode, useActionState, useState } from 'react';
+import {
+  type ReactNode,
+  startTransition,
+  useActionState,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { Alert, Button, Input } from '@munaxa/ui';
 
@@ -28,13 +35,24 @@ export function ActionForm({
 }): ReactNode {
   const [state, submit, pending] = useActionState(action, {});
   const [key] = useState(() => crypto.randomUUID());
+  const form = useRef<HTMLFormElement>(null);
+  // Cleared after a success only: a refused form keeps what the operator typed, to correct it.
+  useEffect(() => {
+    if (state.message !== undefined && state.error === undefined) form.current?.reset();
+  }, [state]);
 
   return (
     <form
+      ref={form}
       action={submit}
       className="flex flex-col gap-3"
       onSubmit={(event) => {
-        if (confirm !== undefined && !window.confirm(confirm)) event.preventDefault();
+        // Submitted here rather than by React's form action, which empties every field even when
+        // the API refuses the request.
+        event.preventDefault();
+        if (confirm !== undefined && !window.confirm(confirm)) return;
+        const data = new FormData(event.currentTarget);
+        startTransition(() => submit(data));
       }}
     >
       <input type="hidden" name="idempotencyKey" value={key} />

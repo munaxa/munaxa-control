@@ -5,11 +5,11 @@ import { Badge } from '@munaxa/ui';
 import { statusTone } from '@/lib/format';
 
 const LABEL: Readonly<Record<string, string>> = {
-  TRIAL: 'Trial',
+  TRIAL: 'Free trial',
   ACTIVE: 'Active',
-  PAST_DUE: 'Past due',
+  PAST_DUE: 'Payment overdue',
   GRACE_PERIOD: 'Grace period',
-  EXPIRED: 'Expired',
+  EXPIRED: 'Ended',
   SUSPENDED: 'Suspended',
   CANCELLED: 'Cancelled',
 };

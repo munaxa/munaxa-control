@@ -23,7 +23,7 @@ export default function ActivationsPage(): ReactNode {
     <Page width="content">
       <PageHeader
         title="Activations"
-        description="Turn an on-premises installation's activation request into a licence bound to it."
+        description="Only for customers who run an app on their own server: paste the activation code their server shows to give it a licence file."
       />
       <Card>
         <CardHeader>

@@ -19,6 +19,7 @@ import {
 import {
   Building2,
   ChartColumn,
+  CircleHelp,
   FileKey,
   House,
   KeyRound,
@@ -38,8 +39,16 @@ export interface Destination {
     | 'deployments'
     | 'activations'
     | 'reports'
-    | 'audit';
+    | 'audit'
+    | 'help';
 }
+
+/** The rail in three plain groups: daily work, things set up once, and records. */
+const GROUPS: readonly { id: string; title: string; hrefs: readonly string[] }[] = [
+  { id: 'daily', title: 'Every day', hrefs: ['/', '/customers', '/subscriptions'] },
+  { id: 'setup', title: 'Set up once', hrefs: ['/plans', '/deployments', '/activations'] },
+  { id: 'records', title: 'Records and help', hrefs: ['/reports', '/audit', '/help'] },
+];
 
 const ICONS = {
   home: <House aria-hidden />,
@@ -50,6 +59,7 @@ const ICONS = {
   activations: <KeyRound aria-hidden />,
   reports: <ChartColumn aria-hidden />,
   audit: <ScrollText aria-hidden />,
+  help: <CircleHelp aria-hidden />,
 } as const;
 
 const renderLink: RenderNavigationLink = ({ href, className, children, ...rest }) => (
@@ -73,18 +83,19 @@ export function ConsoleShell({
   children: ReactNode;
 }): ReactNode {
   const pathname = usePathname();
-  const groups: NavigationGroup[] = [
-    {
-      id: 'control',
-      items: destinations.map((d) => ({
+  const groups: NavigationGroup[] = GROUPS.map((group) => ({
+    id: group.id,
+    title: group.title,
+    items: destinations
+      .filter((d) => group.hrefs.includes(d.href))
+      .map((d) => ({
         id: d.href,
         href: d.href,
         label: d.label,
         icon: ICONS[d.icon],
         active: d.href === '/' ? pathname === '/' : pathname.startsWith(d.href),
       })),
-    },
-  ];
+  })).filter((group) => group.items.length > 0);
 
   return (
     <AppShellProvider>

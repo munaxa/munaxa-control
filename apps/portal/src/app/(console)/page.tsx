@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 
 import {
@@ -13,6 +14,7 @@ import {
   TBody,
   TD,
   TR,
+  buttonVariants,
 } from '@munaxa/ui';
 
 import { StatusBadge } from '@/components/status-badge';
@@ -37,7 +39,17 @@ export default async function DashboardPage(): Promise<ReactNode> {
     <Page>
       <PageHeader
         title="Dashboard"
-        description="Customers, subscriptions and licences across Munaxa School, Work and Docs."
+        description="Your customers and what they pay for, across Munaxa Docs, Work and School."
+        actions={
+          <div className="flex gap-2">
+            <Link href="/help" className={buttonVariants('outline')}>
+              How Control works
+            </Link>
+            <Link href="/customers/new" className={buttonVariants()}>
+              New customer
+            </Link>
+          </div>
+        }
       />
       <Grid cols={{ base: 1, md: 2, xl: 4 }}>
         <StatCard label="Active customers" value={summary.activeCustomers} />
@@ -75,7 +87,7 @@ export default async function DashboardPage(): Promise<ReactNode> {
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Tenants by product</CardTitle>
+            <CardTitle>Apps in use</CardTitle>
           </CardHeader>
           <CardContent>
             <Table>

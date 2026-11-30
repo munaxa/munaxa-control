@@ -362,13 +362,21 @@ describe('a new school in one action', () => {
         ...overrides,
       });
 
-    // Only for a customer that exists, and naming its organisation.
+    // Only for a customer that exists, naming its organisation, and that already has Docs or Work.
     for (const body of [
       newSchool(w, { organisation: 'acme', existingOrganisation: true }),
       existing({ organisation: undefined }),
+      existing(),
     ]) {
       await h.http.post('/api/v1/admin/onboardings').set(admin()).send(body).expect(422);
     }
+    await post(`/admin/customers/${customer.id}/tenants`, {
+      product: 'docs',
+      tenantRef: 'acme-docs',
+      deploymentType: 'SAAS',
+      deploymentId: w.docs.id,
+      displayName: 'Acme Docs',
+    });
 
     const asked = await post<{ id: string; existingOrganisation: boolean }>(
       '/admin/onboardings',
@@ -405,7 +413,29 @@ describe('a new school in one action', () => {
       product: 'school',
       jti: asked.id,
     });
-    expect((claims['exp'] as number) - (claims['iat'] as number)).toBe(7 * 24 * 60 * 60);
+    expect((claims['exp'] as number) - (claims['iat'] as number)).toBe(24 * 60 * 60);
+
+    // Another customer cannot name the same organisation to get it approved for itself.
+    const other = await post<{ id: string }>('/admin/customers', { name: 'Not Acme' });
+    await post(`/admin/customers/${other.id}/tenants`, {
+      product: 'docs',
+      tenantRef: 'not-acme-docs',
+      deploymentType: 'SAAS',
+      deploymentId: w.docs.id,
+      displayName: 'Not Acme Docs',
+    });
+    const stolen = await h.http
+      .post('/api/v1/admin/onboardings')
+      .set(admin())
+      .send(
+        existing({
+          customerId: other.id,
+          tenant: { slug: 'not-acme', name: 'Not Acme School' },
+          product: 'school',
+        }),
+      );
+    expect(stolen.status).toBe(409);
+    expect(stolen.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
 
     // A request for a new organisation carries none.
     await post(

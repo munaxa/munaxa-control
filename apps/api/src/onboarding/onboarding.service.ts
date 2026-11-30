@@ -126,8 +126,11 @@ export const isReservedOrganisation = (key: string): boolean =>
 
 const PENDING_PAGE = 10;
 
-/** How long an approval for an existing organisation lasts (Identity accepts at most 30 days). */
-export const APPROVAL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long an approval for an existing organisation lasts (Identity accepts at most 30 days). Short,
+ * because it is signed again each time the deployment collects the request.
+ */
+export const APPROVAL_SECONDS = 24 * 60 * 60;
 
 @Injectable()
 export class OnboardingService {
@@ -255,6 +258,30 @@ export class OnboardingService {
             throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
           }
         }
+        if (existingOrganisation) {
+          // Joining an existing organisation lets this product's deployment serve everybody in it,
+          // so it is approved only for a customer that already has Docs or Work, and never for an
+          // organisation another customer's request named (security review of ADR-0011, finding 1).
+          const products = await tx.tenantLink.count({
+            where: { customerId, product: { in: ['docs', 'work'] } },
+          });
+          if (products === 0) {
+            throw invalid(
+              'This customer has no Docs or Work tenant, so it has no organisation to join yet.',
+              { field: 'existingOrganisation' },
+            );
+          }
+          const elsewhere = await tx.tenantOnboarding.findFirst({
+            where: { organisation, customerId: { not: customerId } },
+            select: { id: true },
+          });
+          if (elsewhere !== null) {
+            throw conflict(
+              'ORGANISATION_OF_ANOTHER_CUSTOMER',
+              "That organisation was asked for under another customer's name.",
+            );
+          }
+        }
 
         const onboarding = await tx.tenantOnboarding.create({
           data: {
@@ -344,21 +371,30 @@ export class OnboardingService {
       orderBy: { createdAt: 'asc' },
       take: PENDING_PAGE,
     });
-    return Promise.all(
-      rows.map(async (row) => ({
-        id: row.id,
-        tenant: { slug: row.tenantSlug, name: row.displayName },
-        organisation: row.organisation,
-        ...(row.existingOrganisation && {
-          approval: await this.approve(row.organisation, row.product, row.id),
-        }),
-        administrator: {
-          email: row.adminEmail,
-          firstName: row.adminFirstName,
-          lastName: row.adminLastName,
-        },
-      })),
+    const items = await Promise.all(
+      rows.map(async (row) => {
+        let approval: string | undefined;
+        if (row.existingOrganisation) {
+          // One signing failure (a KMS throttle) holds back only this request, not the others.
+          approval = await this.approve(row.organisation, row.product, row.id).catch(
+            () => undefined,
+          );
+          if (approval === undefined) return null;
+        }
+        return {
+          id: row.id,
+          tenant: { slug: row.tenantSlug, name: row.displayName },
+          organisation: row.organisation,
+          ...(approval !== undefined && { approval }),
+          administrator: {
+            email: row.adminEmail,
+            firstName: row.adminFirstName,
+            lastName: row.adminLastName,
+          },
+        };
+      }),
     );
+    return items.filter((item) => item !== null);
   }
 
   /**

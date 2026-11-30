@@ -107,6 +107,7 @@ export const requestNewSchool = action(async (data, key) => {
       customerId,
       tenant: { slug: required(data, 'slug').toLowerCase(), name: required(data, 'schoolName') },
       ...(organisation !== undefined && { organisation: organisation.toLowerCase() }),
+      ...(data.get('existingOrganisation') === 'on' && { existingOrganisation: true }),
       administrator: {
         email: required(data, 'adminEmail'),
         ...(firstName !== undefined && { firstName }),

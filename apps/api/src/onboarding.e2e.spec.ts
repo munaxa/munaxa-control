@@ -1,3 +1,5 @@
+import { createPublicKey, verify } from 'node:crypto';
+
 import { startHarness, type Harness } from './testing/harness';
 
 /**
@@ -346,6 +348,106 @@ describe('a new school in one action', () => {
       .expect(201);
     row = await h.owner.tenantOnboarding.findUniqueOrThrow({ where: { id: asked.id } });
     expect(row).toMatchObject({ status: 'DONE', subscriptionId: null, invitation: 'exists' });
+  });
+
+  it("adds the school to the customer's existing organisation with an approval Control signed (ADR-0011)", async () => {
+    const w = await world();
+    const customer = await post<{ id: string }>('/admin/customers', { name: 'Acme Group' });
+    const existing = (overrides: Record<string, unknown> = {}) =>
+      newSchool(w, {
+        customer: undefined,
+        customerId: customer.id,
+        organisation: 'acme',
+        existingOrganisation: true,
+        ...overrides,
+      });
+
+    // Only for a customer that exists, naming its organisation, and that already has Docs or Work.
+    for (const body of [
+      newSchool(w, { organisation: 'acme', existingOrganisation: true }),
+      existing({ organisation: undefined }),
+      existing(),
+    ]) {
+      await h.http.post('/api/v1/admin/onboardings').set(admin()).send(body).expect(422);
+    }
+    await post(`/admin/customers/${customer.id}/tenants`, {
+      product: 'docs',
+      tenantRef: 'acme-docs',
+      deploymentType: 'SAAS',
+      deploymentId: w.docs.id,
+      displayName: 'Acme Docs',
+    });
+
+    const asked = await post<{ id: string; existingOrganisation: boolean }>(
+      '/admin/onboardings',
+      existing(),
+    );
+    expect(asked.existingOrganisation).toBe(true);
+    const pending = await h.http
+      .get('/api/v1/products/school/onboardings')
+      .set(w.token)
+      .expect(200);
+    const [item] = pending.body.items as { organisation: string; approval?: string }[];
+    expect(item?.organisation).toBe('acme');
+    const approval = item?.approval ?? '';
+
+    // A compact JWS Identity verifies with Control's published licence key alone.
+    const [head = '', body = '', signature = ''] = approval.split('.');
+    const keys = await h.http.get('/api/v1/licensing/public-keys').expect(200);
+    const [{ publicKey }] = keys.body.keys as [{ publicKey: string }];
+    expect(
+      verify(
+        'sha256',
+        Buffer.from(`${head}.${body}`),
+        { key: createPublicKey(publicKey), dsaEncoding: 'ieee-p1363' },
+        Buffer.from(signature, 'base64url'),
+      ),
+    ).toBe(true);
+    expect(JSON.parse(Buffer.from(head, 'base64url').toString())).toMatchObject({ alg: 'ES256' });
+    const claims = JSON.parse(Buffer.from(body, 'base64url').toString()) as Record<string, unknown>;
+    expect(claims).toMatchObject({
+      typ: 'munaxa-organisation-approval',
+      iss: 'munaxa-control',
+      aud: 'munaxa-identity',
+      org: 'acme',
+      product: 'school',
+      jti: asked.id,
+    });
+    expect((claims['exp'] as number) - (claims['iat'] as number)).toBe(24 * 60 * 60);
+
+    // Another customer cannot name the same organisation to get it approved for itself.
+    const other = await post<{ id: string }>('/admin/customers', { name: 'Not Acme' });
+    await post(`/admin/customers/${other.id}/tenants`, {
+      product: 'docs',
+      tenantRef: 'not-acme-docs',
+      deploymentType: 'SAAS',
+      deploymentId: w.docs.id,
+      displayName: 'Not Acme Docs',
+    });
+    const stolen = await h.http
+      .post('/api/v1/admin/onboardings')
+      .set(admin())
+      .send(
+        existing({
+          customerId: other.id,
+          tenant: { slug: 'not-acme', name: 'Not Acme School' },
+          product: 'school',
+        }),
+      );
+    expect(stolen.status).toBe(409);
+    expect(stolen.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
+
+    // A request for a new organisation carries none.
+    await post(
+      '/admin/onboardings',
+      newSchool(w, { tenant: { slug: 'al-amal', name: 'Al Amal School' } }),
+    );
+    const both = await h.http.get('/api/v1/products/school/onboardings').set(w.token).expect(200);
+    const fresh = (both.body.items as { organisation: string }[]).find(
+      (entry) => entry.organisation === 'al-amal',
+    );
+    expect(fresh).toBeDefined();
+    expect(fresh).not.toHaveProperty('approval');
   });
 
   it('never moves a tenant already linked to another customer', async () => {

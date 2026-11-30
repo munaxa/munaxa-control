@@ -83,6 +83,9 @@ model TenantOnboarding {
   tenantSlug     String    @map("tenant_slug")
   displayName    String    @map("display_name")
   organisation   String
+  /// The customer's existing organisation (used by Docs or Work): the deployment gets an approval
+  /// this service signs so Identity lets it serve that organisation (Identity ADR-0011).
+  existingOrganisation Boolean @default(false) @map("existing_organisation")
   /// Cleared when the tenant is made.
   adminEmail     String?   @map("admin_email")
   adminFirstName String?   @map("admin_first_name")

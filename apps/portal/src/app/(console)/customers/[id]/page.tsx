@@ -310,6 +310,17 @@ export default async function CustomerPage({
                     pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]"
                   />
                 </Field>
+                <label className="inline-flex cursor-pointer items-start gap-2 text-sm text-foreground">
+                  <input
+                    type="checkbox"
+                    name="existingOrganisation"
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  />
+                  <span>
+                    This customer already has this Munaxa organisation (it uses Docs or Work): add
+                    the school to it, so its people keep one account and one organisation
+                  </span>
+                </label>
                 <Field label="Principal's email" htmlFor="adminEmail" required>
                   <Input id="adminEmail" name="adminEmail" type="email" required maxLength={254} />
                 </Field>

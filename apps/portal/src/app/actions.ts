@@ -83,22 +83,26 @@ const setupNotice = (result: { tenants: unknown[]; onboardings: unknown[] }): st
 
 export const setUpCustomer = action(async (data, key) => {
   const country = formString(data, 'country');
+  const customer = {
+    name: required(data, 'name'),
+    ...(formString(data, 'legalName') !== undefined && {
+      legalName: formString(data, 'legalName'),
+    }),
+    ...(country !== undefined && { country: country.toUpperCase() }),
+    ...(formString(data, 'contactEmail') !== undefined && {
+      contactEmail: formString(data, 'contactEmail'),
+    }),
+  };
+  const apps = readApps(data);
+  if (apps.length === 0) {
+    // No app ticked: the plain create, which needs only customers:write.
+    const created = await apiSend<{ id: string }>('POST', '/admin/customers', customer, key);
+    redirect(`/customers/${created.id}?done=created`);
+  }
   const result = await apiSend<{ customerId: string; tenants: unknown[]; onboardings: unknown[] }>(
     'POST',
     '/admin/customers/setup',
-    {
-      customer: {
-        name: required(data, 'name'),
-        ...(formString(data, 'legalName') !== undefined && {
-          legalName: formString(data, 'legalName'),
-        }),
-        ...(country !== undefined && { country: country.toUpperCase() }),
-        ...(formString(data, 'contactEmail') !== undefined && {
-          contactEmail: formString(data, 'contactEmail'),
-        }),
-      },
-      apps: readApps(data),
-    },
+    { customer, apps },
     key,
   );
   redirect(`/customers/${result.customerId}?done=${setupNotice(result)}`);

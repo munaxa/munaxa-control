@@ -27,17 +27,15 @@ export function AppPicker({
   plans,
   sightings,
   schoolDeployments,
-  customerHasDocsOrWork = false,
-  organisationHint,
+  organisations = [],
 }: {
   /** The apps that can still be added (the customer's existing ones are left out). */
   apps: readonly App[];
   plans: readonly PlanChoice[];
   sightings: readonly TenantSighting[];
   schoolDeployments: readonly { id: string; name: string }[];
-  customerHasDocsOrWork?: boolean;
-  /** The customer's Docs or Work organisation name, to suggest for a school that joins it. */
-  organisationHint?: string | undefined;
+  /** The organisation names this customer's linked Docs and Work reported. */
+  organisations?: readonly string[];
 }): ReactNode {
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
   const [picked, setPicked] = useState<Record<string, string>>({});
@@ -48,12 +46,17 @@ export function AppPicker({
       </p>
     );
   }
-  // A school can join the organisation of Docs or Work, whether already held or added now.
-  const joinable = customerHasDocsOrWork || ticked['docs'] === true || ticked['work'] === true;
-  const chosenLabel = (['docs', 'work'] as const)
-    .filter((app) => ticked[app] === true)
-    .map((app) => sightings.find((s) => s.id === picked[app])?.label ?? null)
-    .find((label) => label !== null);
+  // A school can join only an organisation this customer's Docs or Work reported: those already
+  // linked, and those picked on this form. The server checks the same.
+  const joinable = [
+    ...new Set([
+      ...organisations,
+      ...(['docs', 'work'] as const)
+        .filter((app) => ticked[app] === true)
+        .map((app) => sightings.find((s) => s.id === picked[app])?.label ?? null)
+        .filter((label): label is string => label !== null && label !== ''),
+    ]),
+  ];
   return (
     <div className="flex flex-col gap-4">
       {apps.map((app) => {
@@ -62,6 +65,7 @@ export function AppPicker({
           app === 'school' ? schoolDeployments.length === 0 : offered.length === 0;
         return (
           <fieldset key={app} className="flex flex-col gap-3 rounded-md border border-border p-4">
+            <legend className="sr-only">{productName(app)}</legend>
             <label className="inline-flex cursor-pointer items-start gap-2">
               <input
                 type="checkbox"
@@ -86,11 +90,7 @@ export function AppPicker({
             {ticked[app] === true && (
               <div className="flex flex-col gap-3 border-l-2 border-border pl-4">
                 {app === 'school' ? (
-                  <SchoolFields
-                    deployments={schoolDeployments}
-                    joinable={joinable}
-                    organisationHint={organisationHint ?? chosenLabel ?? undefined}
-                  />
+                  <SchoolFields deployments={schoolDeployments} joinable={joinable} />
                 ) : (
                   <Field
                     label={`Which ${productName(app)} organisation is theirs?`}
@@ -181,15 +181,16 @@ function PlanFields({ app, plans }: { app: App; plans: readonly PlanChoice[] }):
 function SchoolFields({
   deployments,
   joinable,
-  organisationHint,
 }: {
   deployments: readonly { id: string; name: string }[];
-  joinable: boolean;
-  organisationHint?: string | undefined;
+  /** The customer's organisations the school may join; empty when it can only have its own. */
+  joinable: readonly string[];
 }): ReactNode {
   const [name, setName] = useState('');
   const [slug, setSlug] = useState<string | null>(null);
-  const [joins, setJoins] = useState(false);
+  const [ticked, setJoins] = useState(false);
+  // Unticking Docs or Work takes the choice away with it (review M2).
+  const joins = ticked && joinable.length > 0;
   return (
     <>
       <Field label="School name" htmlFor="school-name" required>
@@ -234,7 +235,7 @@ function SchoolFields({
           <Input id="school-last" name="school.adminLastName" maxLength={100} />
         </Field>
       </div>
-      {joinable && (
+      {joinable.length > 0 && (
         <label className="inline-flex cursor-pointer items-start gap-2 text-sm">
           <input
             type="checkbox"
@@ -245,51 +246,61 @@ function SchoolFields({
           />
           <span>
             Put the school in the same Munaxa organisation as this customer&apos;s Docs or Work, so
-            its people keep one account. Check the organisation name below.
+            its people keep one account.
           </span>
         </label>
       )}
-      <details className="text-sm" open={joins || deployments.length > 1}>
-        <summary className="cursor-pointer text-muted-foreground">More options</summary>
-        <div className="mt-3 flex flex-col gap-3">
-          <Field
-            label="Munaxa organisation"
-            htmlFor="school-organisation"
-            hint={
-              joins
-                ? "The customer's existing organisation, exactly as it is named in Munaxa sign-in."
-                : 'Leave empty: the school gets its own organisation, named like the school code.'
-            }
-            required={joins}
-          >
-            <Input
-              id="school-organisation"
-              name="school.organisation"
-              maxLength={64}
-              required={joins}
-              pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]"
-              key={joins ? 'joins' : 'own'}
-              defaultValue={joins ? (organisationHint ?? '') : ''}
-            />
-          </Field>
-          {deployments.length > 1 && (
+      {joins && (
+        <Field
+          label="Which organisation"
+          htmlFor="school-organisation-join"
+          hint="The name the customer's Docs or Work reported for its organisation."
+          required
+        >
+          <Select id="school-organisation-join" name="school.organisation" required>
+            {joinable.map((o) => (
+              <option key={o} value={o}>
+                {o}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {deployments.length > 1 && (
+        <Field
+          label="Which School system serves it"
+          htmlFor="school-deployment"
+          hint="There is more than one; pick the one for this customer."
+          required
+        >
+          <Select id="school-deployment" name="school.deploymentId" required>
+            {deployments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      {!joins && (
+        <details className="text-sm">
+          <summary className="cursor-pointer text-muted-foreground">More options</summary>
+          <div className="mt-3">
             <Field
-              label="Which School system serves it"
-              htmlFor="school-deployment"
-              hint="There is more than one; pick the one for this customer."
-              required
+              label="Name of the school's own Munaxa organisation"
+              htmlFor="school-organisation"
+              hint="Leave empty to name it like the school code."
             >
-              <Select id="school-deployment" name="school.deploymentId" required>
-                {deployments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </Select>
+              <Input
+                id="school-organisation"
+                name="school.organisation"
+                maxLength={64}
+                pattern="[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]"
+              />
             </Field>
-          )}
-        </div>
-      </details>
+          </div>
+        </details>
+      )}
     </>
   );
 }

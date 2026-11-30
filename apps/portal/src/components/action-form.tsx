@@ -34,11 +34,15 @@ export function ActionForm({
   confirm?: string;
 }): ReactNode {
   const [state, submit, pending] = useActionState(action, {});
-  const [key] = useState(() => crypto.randomUUID());
+  const [key, setKey] = useState(() => crypto.randomUUID());
   const form = useRef<HTMLFormElement>(null);
   // Cleared after a success only: a refused form keeps what the operator typed, to correct it.
   useEffect(() => {
-    if (state.message !== undefined && state.error === undefined) form.current?.reset();
+    if (state.message !== undefined && state.error === undefined) {
+      form.current?.reset();
+      // A form still on screen after a success is a new action next time, with a new key.
+      setKey(crypto.randomUUID());
+    }
   }, [state]);
 
   return (

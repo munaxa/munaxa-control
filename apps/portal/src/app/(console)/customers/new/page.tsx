@@ -16,6 +16,7 @@ import {
 import { ActionForm } from '@/components/action-form';
 import { AppPicker } from '@/components/app-picker';
 import { apiGet } from '@/lib/api';
+import { accessToken, operatorFrom } from '@/lib/session';
 import { APPS, countries, planChoices } from '@/lib/customer-setup';
 import type { Deployment, Plan, TenantSighting } from '@/lib/types';
 
@@ -28,11 +29,21 @@ export const metadata = { title: 'New customer' };
  * makes all of it (`POST /admin/customers/setup`), or nothing if anything is refused.
  */
 export default async function NewCustomerPage(): Promise<ReactNode> {
-  const [plans, sightings, deployments] = await Promise.all([
-    apiGet<Plan[]>('/admin/plans', '/customers/new'),
-    apiGet<TenantSighting[]>('/admin/tenant-sightings', '/customers/new'),
-    apiGet<Deployment[]>('/admin/deployments?product=school', '/customers/new'),
-  ]);
+  const operator = operatorFrom((await accessToken()) ?? '');
+  // Apps and plans need more than creating a customer does; without them the page is the plain
+  // customer form, as before (review H1). The API refuses whatever the operator does not hold.
+  const canSell =
+    operator !== null &&
+    ['control:catalogue:read', 'control:subscriptions:write'].every((p) =>
+      operator.permissions.has(p),
+    );
+  const [plans, sightings, deployments] = canSell
+    ? await Promise.all([
+        apiGet<Plan[]>('/admin/plans', '/customers/new'),
+        apiGet<TenantSighting[]>('/admin/tenant-sightings', '/customers/new'),
+        apiGet<Deployment[]>('/admin/deployments?product=school', '/customers/new'),
+      ])
+    : [[], [], []];
   return (
     <Page width="content">
       <PageHeader
@@ -80,23 +91,25 @@ export default async function NewCustomerPage(): Promise<ReactNode> {
             </details>
           </CardContent>
         </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>2. Apps and plans</CardTitle>
-            <CardDescription>
-              Tick each app the customer uses and choose its plan. You can also add apps later from
-              the customer&apos;s page.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <AppPicker
-              apps={APPS}
-              plans={planChoices(plans)}
-              sightings={sightings}
-              schoolDeployments={deployments.map((d) => ({ id: d.id, name: d.name }))}
-            />
-          </CardContent>
-        </Card>
+        {canSell && (
+          <Card>
+            <CardHeader>
+              <CardTitle>2. Apps and plans</CardTitle>
+              <CardDescription>
+                Tick each app the customer uses and choose its plan. You can also add apps later
+                from the customer&apos;s page.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <AppPicker
+                apps={APPS}
+                plans={planChoices(plans)}
+                sightings={sightings}
+                schoolDeployments={deployments.map((d) => ({ id: d.id, name: d.name }))}
+              />
+            </CardContent>
+          </Card>
+        )}
       </ActionForm>
     </Page>
   );

@@ -222,6 +222,56 @@ describe('the guided new customer', () => {
     expect((await h.http.get('/api/v1/admin/customers').set(admin())).body.total).toBe(0);
   });
 
+  it("joins only the customer's own reported organisation, never another customer's", async () => {
+    const w = await world();
+    const school = (organisation: string) => ({
+      product: 'school',
+      tenant: { slug: `school-${organisation}`, name: 'A School' },
+      organisation,
+      existingOrganisation: true,
+      administrator: { email: 'principal@school.example' },
+    });
+    // Not the name Docs reported for the organisation it links: refused, nothing made.
+    const wrong = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({ customer, apps: [{ product: 'docs', sightingId: w.docsSighting }, school('acme')] })
+      .expect(422);
+    expect(wrong.body.detail).toContain('al-noor');
+    expect((await h.http.get('/api/v1/admin/customers').set(admin())).body.total).toBe(0);
+
+    // Another customer holds a Docs organisation reported as "al-noor"; a second Docs tenant
+    // reports the same name. Joining it is refused for the second customer.
+    const other = await post<{ id: string }>('/admin/customers', { name: 'Other' });
+    await post(`/admin/customers/${other.id}/apps`, {
+      apps: [{ product: 'docs', sightingId: w.docsSighting }],
+    });
+    await h.http
+      .get('/api/v1/products/docs/tenants/docs-tenant-2/entitlements')
+      .set({ ...w.docs.token, 'munaxa-tenant-label': 'al-noor' })
+      .expect(404);
+    let second: { id: string; tenantRef: string }[] = [];
+    for (let attempt = 0; attempt < 50 && second.length === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      second = (
+        (await h.http.get('/api/v1/admin/tenant-sightings?product=docs').set(admin())).body as {
+          id: string;
+          tenantRef: string;
+        }[]
+      ).filter((s) => s.tenantRef === 'docs-tenant-2');
+    }
+    const taken = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({ customer, apps: [{ product: 'docs', sightingId: second[0]!.id }, school('al-noor')] })
+      .expect(409);
+    expect(taken.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
+
+    // The customer page shows each app's reported name.
+    const detail = await h.http.get(`/api/v1/admin/customers/${other.id}`).set(admin());
+    expect(detail.body.tenants[0].reportedLabel).toBe('al-noor');
+  });
+
   it('adds apps to an existing customer, and refuses an organisation already taken', async () => {
     const w = await world();
     const created = await post<{ id: string }>('/admin/customers', { name: 'Petra' });

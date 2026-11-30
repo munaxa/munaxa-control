@@ -81,7 +81,24 @@ export class CustomersService {
       },
     });
     if (customer === null) throw notFound('The customer');
-    return customer;
+    // The name each product reported for the tenant (its organisation's key, for Docs), so the
+    // portal offers it when a school joins the customer's organisation.
+    const sightings = await this.prisma.tenantSighting.findMany({
+      where: {
+        OR: customer.tenants.map((t) => ({ product: t.product, tenantRef: t.tenantRef })),
+        label: { not: null },
+      },
+      select: { product: true, tenantRef: true, label: true },
+    });
+    return {
+      ...customer,
+      tenants: customer.tenants.map((t) => ({
+        ...t,
+        reportedLabel:
+          sightings.find((s) => s.product === t.product && s.tenantRef === t.tenantRef)?.label ??
+          null,
+      })),
+    };
   }
 
   create(principal: Principal, input: CustomerInput, requestId?: string) {

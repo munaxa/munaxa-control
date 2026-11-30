@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import type { OperatorPrincipal } from '../auth/principal';
 import { conflict, invalid, notFound } from '../core/errors';
@@ -82,10 +83,12 @@ export class CustomerSetupService {
     requestId?: string,
   ): Promise<SetupResult> {
     checkApps(apps);
-    return this.prisma.$transaction(async (tx) => {
-      const created = await this.customers.createIn(tx, principal, customer, requestId);
-      return this.addIn(tx, principal, created.id, apps, requestId);
-    });
+    return raced(
+      this.prisma.$transaction(async (tx) => {
+        const created = await this.customers.createIn(tx, principal, customer, requestId);
+        return this.addIn(tx, principal, created.id, apps, requestId);
+      }),
+    );
   }
 
   /** More apps for an existing customer. */
@@ -96,7 +99,9 @@ export class CustomerSetupService {
     requestId?: string,
   ): Promise<SetupResult> {
     checkApps(apps);
-    return this.prisma.$transaction((tx) => this.addIn(tx, principal, customerId, apps, requestId));
+    return raced(
+      this.prisma.$transaction((tx) => this.addIn(tx, principal, customerId, apps, requestId)),
+    );
   }
 
   private async addIn(
@@ -117,6 +122,9 @@ export class CustomerSetupService {
     );
     for (const app of ordered) {
       if (app.product === 'school') {
+        if (app.existingOrganisation === true) {
+          await this.checkOwnOrganisation(tx, customerId, app.organisation);
+        }
         const deploymentId = app.deploymentId ?? (await this.onlySchoolDeployment(tx));
         const row = await this.onboarding.requestIn(
           tx,
@@ -187,6 +195,44 @@ export class CustomerSetupService {
     return { customerId, tenants, onboardings };
   }
 
+  /**
+   * A school joins an existing organisation only when it is the one this customer's own Docs or
+   * Work reported (its label), and no other customer's Docs or Work reported it. Stricter than the
+   * onboarding route by design: here the Docs or Work link may have been made in this same call,
+   * so the organisation is tied to that link rather than taken on the operator's word (review M1).
+   */
+  private async checkOwnOrganisation(
+    tx: Transaction,
+    customerId: string,
+    organisation: string | undefined,
+  ): Promise<void> {
+    const reported = await this.reportedOrganisations(tx);
+    const own = reported.filter((r) => r.customerId === customerId).map((r) => r.label);
+    if (organisation === undefined || !own.includes(organisation)) {
+      throw invalid(
+        own.length === 0
+          ? "This customer's Docs and Work have reported no organisation name, so the school cannot join one; leave it to have its own."
+          : `The school can join only this customer's own organisation: ${own.join(', ')}.`,
+        { field: 'organisation' },
+      );
+    }
+    if (reported.some((r) => r.label === organisation && r.customerId !== customerId)) {
+      throw conflict(
+        'ORGANISATION_OF_ANOTHER_CUSTOMER',
+        "That organisation was reported for another customer's Docs or Work.",
+      );
+    }
+  }
+
+  /** Each linked Docs or Work tenant's reported organisation name, with its customer. */
+  private async reportedOrganisations(tx: Transaction) {
+    return tx.$queryRaw<{ customerId: string; label: string }[]>`
+      SELECT l.customer_id::text AS "customerId", s.label AS label
+      FROM tenant_link l
+      JOIN tenant_sighting s ON s.product = l.product AND s.tenant_ref = l.tenant_ref
+      WHERE l.product IN ('docs', 'work') AND s.label IS NOT NULL`;
+  }
+
   /** The School deployment, when there is exactly one; otherwise the operator chooses. */
   private async onlySchoolDeployment(tx: Transaction): Promise<string> {
     const deployments = await tx.productDeployment.findMany({
@@ -205,6 +251,21 @@ export class CustomerSetupService {
       });
     }
     return deployments[0]!.id;
+  }
+}
+
+/** A race on a unique key (another operator made the same thing a moment ago), said in words. */
+async function raced<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      throw conflict(
+        'DUPLICATE',
+        'Someone created the same school, organisation or app a moment ago. Reload the page and check.',
+      );
+    }
+    throw error;
   }
 }
 

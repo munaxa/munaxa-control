@@ -98,7 +98,12 @@ export interface TenantSighting {
 }
 
 export interface CustomerDetail extends Customer {
-  tenants: (Tenant & { subscriptions: SubscriptionSummary[]; installations: Installation[] })[];
+  tenants: (Tenant & {
+    subscriptions: SubscriptionSummary[];
+    installations: Installation[];
+    /** The name the product reported for this tenant (Docs: its organisation key), or null. */
+    reportedLabel: string | null;
+  })[];
 }
 
 export interface SubscriptionDetail extends SubscriptionSummary {

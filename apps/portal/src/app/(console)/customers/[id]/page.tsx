@@ -84,7 +84,6 @@ export default async function CustomerPage({
   const held = new Set(customer.tenants.map((t) => t.product));
   if (schoolsUnderway.length > 0) held.add('school');
   const addable = APPS.filter((app) => !held.has(app));
-  const docsOrWork = customer.tenants.find((t) => t.product === 'docs' || t.product === 'work');
   const country =
     customer.country === null
       ? null
@@ -372,8 +371,10 @@ export default async function CustomerPage({
                 schoolDeployments={deployments
                   .filter((d) => d.product === 'school')
                   .map((d) => ({ id: d.id, name: d.name }))}
-                customerHasDocsOrWork={docsOrWork !== undefined}
-                organisationHint={docsOrWork?.displayName}
+                organisations={customer.tenants
+                  .filter((t) => t.product === 'docs' || t.product === 'work')
+                  .map((t) => t.reportedLabel)
+                  .filter((label): label is string => label !== null)}
               />
             </ActionForm>
           </CardContent>

@@ -183,17 +183,19 @@ Lists accept the paging parameters above. Every change is audited in the same tr
 | `GET /admin/tenant-sightings`        | customers:read  | `product` — tenants a deployment asked about that no customer holds yet, most recently seen first                                                                                                                                       |
 | `GET /admin/tenants`                 | customers:read  | `product`, `search`                                                                                                                                                                                                                     |
 
-### New school (one action)
+### A School tenant for a customer (one action)
 
 | Route                                | Permission                              | Body / query                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------ | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST /admin/onboardings`            | customers:write and subscriptions:write | `product` (`school`), `deploymentId`, `customerId` **or** `customer` (`name`, `country?`, `contactEmail?`, `legalName?`), `tenant` (`slug`, `name`), `organisation?` (default the slug; `munaxa…` and reserved words refused), `administrator` (`email`, `firstName?`, `lastName?`), `plan?` (`planVersionId`, `start` `TRIAL`/`ACTIVE`) |
-| `GET /admin/onboardings`             | customers:read                          | `status` (`PENDING`/`DONE`/`FAILED`) — with customer, deployment and plan                                                                                                                                                                                                                                                                |
+| `GET /admin/onboardings`             | customers:read                          | `status` (`PENDING`/`DONE`/`FAILED`), `customerId?` — with customer, deployment and plan                                                                                                                                                                                                                                                 |
 | `POST /admin/onboardings/{id}/retry` | customers:write                         | — a `FAILED` request back to `PENDING`                                                                                                                                                                                                                                                                                                   |
 
 A school code and an organisation are each asked for once per product (`409 ONBOARDING_EXISTS`). The
 customer (when new) and the request are made in one transaction; the tenant link and subscription
-are made when the deployment reports the tenant. Audit: `control.onboarding.requested`,
+are made when the deployment reports the tenant. The console asks for it on the customer's page,
+next to linking Docs and Work tenants, and adds the subscription there afterwards like any other
+tenant's (there is no separate Schools section). Audit: `control.onboarding.requested`,
 `.retried`, `.completed`, `.failed`.
 
 ### Catalogue

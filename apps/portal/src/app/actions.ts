@@ -90,31 +90,20 @@ export const createCustomer = action(async (data, key) => {
   redirect(`/customers/${customer.id}`);
 });
 
-// --- New school (one action: School walkthrough H-1) ----------------------------------------------
+// --- A School tenant for a customer (School walkthrough H-1), on the customer's page like Docs and Work
 
 export const requestNewSchool = action(async (data, key) => {
-  const existing = formString(data, 'customerId');
-  const planVersionId = formString(data, 'planVersionId');
+  const customerId = required(data, 'customerId');
   const organisation = formString(data, 'organisation');
   const firstName = formString(data, 'adminFirstName');
   const lastName = formString(data, 'adminLastName');
-  const country = formString(data, 'country');
-  const contactEmail = formString(data, 'contactEmail');
   await apiSend(
     'POST',
     '/admin/onboardings',
     {
       product: 'school',
       deploymentId: required(data, 'deploymentId'),
-      ...(existing !== undefined
-        ? { customerId: existing }
-        : {
-            customer: {
-              name: required(data, 'customerName'),
-              ...(country !== undefined && { country: country.toUpperCase() }),
-              ...(contactEmail !== undefined && { contactEmail }),
-            },
-          }),
+      customerId,
       tenant: { slug: required(data, 'slug').toLowerCase(), name: required(data, 'schoolName') },
       ...(organisation !== undefined && { organisation: organisation.toLowerCase() }),
       administrator: {
@@ -122,22 +111,19 @@ export const requestNewSchool = action(async (data, key) => {
         ...(firstName !== undefined && { firstName }),
         ...(lastName !== undefined && { lastName }),
       },
-      ...(planVersionId !== undefined && {
-        plan: { planVersionId, start: formString(data, 'start') === 'ACTIVE' ? 'ACTIVE' : 'TRIAL' },
-      }),
     },
     key,
   );
-  revalidatePath('/schools');
+  revalidatePath(`/customers/${customerId}`);
   return {
     message:
-      "Asked for. The School deployment makes the school, its Munaxa organisation and the principal's invitation within a minute; this list shows when it is done.",
+      "Asked for. The School deployment makes the school, its Munaxa organisation and the principal's invitation within a minute; it then appears on this page as a tenant, ready for a subscription.",
   };
 });
 
 export const retryNewSchool = action(async (data, key) => {
   await apiSend('POST', `/admin/onboardings/${required(data, 'onboardingId')}/retry`, {}, key);
-  revalidatePath('/schools');
+  revalidatePath(`/customers/${required(data, 'customerId')}`);
   return { message: 'Asked for again.' };
 });
 

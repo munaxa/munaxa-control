@@ -34,7 +34,7 @@ export default async function PlansPage(): Promise<ReactNode> {
     <Page>
       <PageHeader
         title="Plans"
-        description="Each product's packages. Terms live in versions; a published version never changes."
+        description="The packages you sell for each app: what is included and the price. When you change a plan's terms you create a new version, so customers who already bought it keep what they bought."
       />
       <Card>
         <CardContent>

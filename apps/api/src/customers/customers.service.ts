@@ -5,7 +5,7 @@ import type { Principal } from '../auth/principal';
 import { actorOf } from '../auth/principal';
 import { conflict, invalid, notFound } from '../core/errors';
 import { newId } from '../core/ids';
-import { PrismaService } from '../core/prisma.service';
+import { PrismaService, type Transaction } from '../core/prisma.service';
 import type { Product } from '../core/products';
 import { TenantSightingsService } from './tenant-sightings.service';
 
@@ -81,33 +81,63 @@ export class CustomersService {
       },
     });
     if (customer === null) throw notFound('The customer');
-    return customer;
+    // The name each product reported for the tenant (its organisation's key, for Docs), so the
+    // portal offers it when a school joins the customer's organisation.
+    const sightings = await this.prisma.tenantSighting.findMany({
+      where: {
+        OR: customer.tenants
+          .filter((t) => t.deploymentId !== null)
+          .map((t) => ({
+            product: t.product,
+            tenantRef: t.tenantRef,
+            deploymentId: t.deploymentId!,
+          })),
+        label: { not: null },
+      },
+      select: { product: true, tenantRef: true, deploymentId: true, label: true },
+    });
+    return {
+      ...customer,
+      tenants: customer.tenants.map((t) => ({
+        ...t,
+        reportedLabel:
+          sightings.find(
+            (s) =>
+              s.product === t.product &&
+              s.tenantRef === t.tenantRef &&
+              s.deploymentId === t.deploymentId,
+          )?.label ?? null,
+      })),
+    };
   }
 
   create(principal: Principal, input: CustomerInput, requestId?: string) {
-    return this.prisma.$transaction(async (tx) => {
-      const customer = await tx.customer.create({
-        data: {
-          id: newId(),
-          name: input.name,
-          legalName: input.legalName ?? null,
-          country: input.country ?? null,
-          contactEmail: input.contactEmail ?? null,
-          createdBy: actorOf(principal),
-        },
-      });
-      await this.audit.record(
-        tx,
-        principal,
-        {
-          action: AuditAction.CUSTOMER_CREATED,
-          customerId: customer.id,
-          payload: { name: customer.name },
-        },
-        requestId,
-      );
-      return customer;
+    return this.prisma.$transaction((tx) => this.createIn(tx, principal, input, requestId));
+  }
+
+  /** {@link create} inside the caller's transaction. */
+  async createIn(tx: Transaction, principal: Principal, input: CustomerInput, requestId?: string) {
+    const customer = await tx.customer.create({
+      data: {
+        id: newId(),
+        name: input.name,
+        legalName: input.legalName ?? null,
+        country: input.country ?? null,
+        contactEmail: input.contactEmail ?? null,
+        createdBy: actorOf(principal),
+      },
     });
+    await this.audit.record(
+      tx,
+      principal,
+      {
+        action: AuditAction.CUSTOMER_CREATED,
+        customerId: customer.id,
+        payload: { name: customer.name },
+      },
+      requestId,
+    );
+    return customer;
   }
 
   update(
@@ -187,59 +217,71 @@ export class CustomersService {
     requestId?: string,
     sightingId?: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
-      const customer = await tx.customer.findUnique({ where: { id: customerId } });
-      if (customer === null) throw notFound('The customer');
-      if (customer.status !== 'ACTIVE')
-        throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
-      if (input.deploymentType === 'SAAS') {
-        if (input.deploymentId === undefined)
-          throw invalid('A SaaS tenant names the deployment that serves it.');
-        const deployment = await tx.productDeployment.findUnique({
-          where: { id: input.deploymentId },
-        });
-        if (deployment === null) throw notFound('The deployment');
-        // The tenant and the deployment must be the same product, or the deployment's credential
-        // would be able to read another product's entitlements.
-        if (deployment.product !== input.product) {
-          throw invalid(
-            `Deployment ${deployment.name} serves ${deployment.product}, not ${input.product}.`,
-          );
-        }
-      } else if (input.deploymentId !== undefined) {
-        throw invalid('An on-premises tenant is not served by a deployment.');
-      }
-      const tenant = await tx.tenantLink.create({
-        data: {
-          id: newId(),
-          customerId,
-          product: input.product,
-          tenantRef: input.tenantRef,
-          deploymentType: input.deploymentType,
-          deploymentId: input.deploymentType === 'SAAS' ? (input.deploymentId ?? null) : null,
-          displayName: input.displayName,
-          createdBy: actorOf(principal),
-        },
+    return this.prisma.$transaction((tx) =>
+      this.linkTenantIn(tx, principal, customerId, input, requestId, sightingId),
+    );
+  }
+
+  /** {@link linkTenant} inside the caller's transaction (a guided setup does several at once). */
+  async linkTenantIn(
+    tx: Transaction,
+    principal: Principal,
+    customerId: string,
+    input: TenantInput,
+    requestId?: string,
+    sightingId?: string,
+  ) {
+    const customer = await tx.customer.findUnique({ where: { id: customerId } });
+    if (customer === null) throw notFound('The customer');
+    if (customer.status !== 'ACTIVE')
+      throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
+    if (input.deploymentType === 'SAAS') {
+      if (input.deploymentId === undefined)
+        throw invalid('A SaaS tenant names the deployment that serves it.');
+      const deployment = await tx.productDeployment.findUnique({
+        where: { id: input.deploymentId },
       });
-      await this.audit.record(
-        tx,
-        principal,
-        {
-          action: AuditAction.TENANT_LINKED,
-          customerId,
-          tenantLinkId: tenant.id,
-          product: tenant.product,
-          payload: {
-            tenantRef: tenant.tenantRef,
-            deploymentType: tenant.deploymentType,
-            source: sightingId === undefined ? 'ENTERED' : 'SIGHTING',
-            ...(sightingId !== undefined && { sightingId }),
-          },
-        },
-        requestId,
-      );
-      return tenant;
+      if (deployment === null) throw notFound('The deployment');
+      // The tenant and the deployment must be the same product, or the deployment's credential
+      // would be able to read another product's entitlements.
+      if (deployment.product !== input.product) {
+        throw invalid(
+          `Deployment ${deployment.name} serves ${deployment.product}, not ${input.product}.`,
+        );
+      }
+    } else if (input.deploymentId !== undefined) {
+      throw invalid('An on-premises tenant is not served by a deployment.');
+    }
+    const tenant = await tx.tenantLink.create({
+      data: {
+        id: newId(),
+        customerId,
+        product: input.product,
+        tenantRef: input.tenantRef,
+        deploymentType: input.deploymentType,
+        deploymentId: input.deploymentType === 'SAAS' ? (input.deploymentId ?? null) : null,
+        displayName: input.displayName,
+        createdBy: actorOf(principal),
+      },
     });
+    await this.audit.record(
+      tx,
+      principal,
+      {
+        action: AuditAction.TENANT_LINKED,
+        customerId,
+        tenantLinkId: tenant.id,
+        product: tenant.product,
+        payload: {
+          tenantRef: tenant.tenantRef,
+          deploymentType: tenant.deploymentType,
+          source: sightingId === undefined ? 'ENTERED' : 'SIGHTING',
+          ...(sightingId !== undefined && { sightingId }),
+        },
+      },
+      requestId,
+    );
+    return tenant;
   }
 
   tenants(query: {

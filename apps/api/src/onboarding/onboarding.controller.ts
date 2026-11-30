@@ -17,18 +17,18 @@ import { ZodPipe } from '../core/validation';
 import { OnboardingService } from './onboarding.service';
 
 /** School's own school-code grammar (`provision-school.ts`). */
-const slug = z
+export const slug = z
   .string()
   .trim()
   .toLowerCase()
   .regex(/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/, 'lowercase letters, digits and "-"');
 /** Identity's organisation-key grammar for one it creates (3-64 characters). */
-const organisation = z
+export const organisation = z
   .string()
   .trim()
   .toLowerCase()
   .regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/, '3-64 lowercase letters, digits and "-"');
-const name = (max: number) =>
+export const name = (max: number) =>
   z
     .string()
     .trim()

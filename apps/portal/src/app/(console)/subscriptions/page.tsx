@@ -38,7 +38,7 @@ export default async function SubscriptionsPage({
     <Page>
       <PageHeader
         title="Subscriptions"
-        description="Every subscription, by product and status. Start one from the customer's page."
+        description="A subscription is one customer on one plan for one app, with a start, an end and a status. Start one from the customer's page."
       />
       <form className="flex flex-wrap gap-2">
         <Select name="product" defaultValue={product} aria-label="Product">

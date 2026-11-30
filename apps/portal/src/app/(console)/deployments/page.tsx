@@ -35,7 +35,7 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
     <Page>
       <PageHeader
         title="Deployments"
-        description="Each running SaaS deployment of a product, and the credentials it calls this service with. A credential sees only its own deployment's tenants."
+        description="Set up once per app, then left alone: each running copy of Docs, Work or School on AWS (for example docs-nonprod), and the key it uses to ask Control what each customer may use. You don't need this page to add customers."
       />
       {deployments.map((d) => (
         <Card key={d.id}>

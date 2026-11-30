@@ -41,7 +41,7 @@ export default async function CustomersPage({
     <Page>
       <PageHeader
         title="Customers"
-        description="Every Munaxa Group customer, across all products. Search by name, legal name, email or a product tenant id."
+        description="The companies and schools you sell to, and the Munaxa apps each one uses. Start with New customer."
         actions={
           <Link href="/customers/new" className={buttonVariants()}>
             New customer

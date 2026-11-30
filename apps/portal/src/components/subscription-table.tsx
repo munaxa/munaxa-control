@@ -16,7 +16,7 @@ export function SubscriptionTable({ rows }: { rows: readonly SubscriptionSummary
       <THead>
         <TR>
           <TH>Customer</TH>
-          <TH>Product</TH>
+          <TH>App</TH>
           <TH>Plan</TH>
           <TH>Status</TH>
           <TH>Ends</TH>
@@ -31,9 +31,7 @@ export function SubscriptionTable({ rows }: { rows: readonly SubscriptionSummary
               </Link>
             </TD>
             <TD>{productName(s.tenant?.product ?? '')}</TD>
-            <TD>
-              {s.planVersion.plan.name} v{s.planVersion.version}
-            </TD>
+            <TD>{s.planVersion.plan.name}</TD>
             <TD>
               <StatusBadge status={s.status} />
             </TD>

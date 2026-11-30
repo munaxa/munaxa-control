@@ -39,10 +39,9 @@ export default async function PlanPage({
   >(`/admin/plans/${id}`, `/plans/${id}`);
 
   // A new version starts from the newest one, so changing one limit is one edit.
-  const latest = plan.versions.reduce<(typeof plan.versions)[number] | undefined>(
-    (newest, v) => (newest === undefined || v.version > newest.version ? v : newest),
-    undefined,
-  );
+  const latest: Plan['versions'][number] | undefined = [...plan.versions].sort(
+    (a, b) => b.version - a.version,
+  )[0];
   const start = initialTerms(plan.product, latest);
 
   return (

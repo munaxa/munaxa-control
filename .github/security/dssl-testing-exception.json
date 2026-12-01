@@ -9,11 +9,7 @@
     ".github/workflows/publish-images.yml",
     ".github/workflows/publish-images-testing.yml"
   ],
-  "images": [
-    "control-api",
-    "control-migrate",
-    "control-portal"
-  ],
+  "images": ["control-api", "control-migrate", "control-portal"],
   "findings": [
     {
       "vulnerability": "CVE-2026-107493",

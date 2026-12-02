@@ -50,8 +50,12 @@ FROM ${NODE_IMAGE} AS os
 # Alpine replaces any of them.
 # The split is the point: `apk list -I <name>` prints `<name>-<version> <arch> ...` and $1 is the first word.
 # hadolint ignore=SC2046
-RUN apk add --no-cache ca-certificates 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' && \
-    for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0; do \
+# BusyBox is raised to 1.37.0-r32 on the same terms (2 Dec 2026): the CI scan (Grype) reports CVE-2026-140044 HIGH
+# in busybox, busybox-binsh and ssl_client 1.37.0-r31, fixed in 1.37.0-r32.
+RUN apk add --no-cache ca-certificates 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
+      'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' && \
+    for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0 \
+      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32; do \
       name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
       if [ "$installed" != "${want#*=}" ]; then \
         echo "$name is '$installed', expected ${want#*=}" >&2; exit 1; \

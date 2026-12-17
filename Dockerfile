@@ -52,19 +52,28 @@ FROM ${NODE_IMAGE} AS os
 # (aports 3.24-stable main/openssl/APKBUILD secfixes). Exact versions; the loop fails the build if
 # Alpine replaces any of them.
 # The split is the point: `apk list -I <name>` prints `<name>-<version> <arch> ...` and $1 is the first word.
-# hadolint ignore=SC2046
 # BusyBox is raised to 1.37.0-r32 on the same terms (2 Dec 2026): the CI scan (Grype) reports CVE-2026-140044 HIGH
 # in busybox, busybox-binsh and ssl_client 1.37.0-r31, fixed in 1.37.0-r32.
 # Moved to 1.37.0-r34 (17 Dec 2026): Alpine replaced r32 in v3.24/main, so the r32 pin no longer resolves; r34 keeps
 # the CVE-2026-140044 fix and adds CVE-2026-38754 (r33) and CVE-2026-38753 (r34) (aports 3.24-stable main/busybox secfixes).
+# BusyBox is a MINIMUM since 18 Dec 2026 (was exact): Alpine rebuilt busybox three times in two weeks (r32, r34, r35)
+# and drops the old build each time, so an exact pin broke the build twice. `>=1.37.0-r35` still guarantees
+# CVE-2026-140044 (r32), -38754 (r33), -38753 (r34), CVE-2025-60876, CVE-2026-124747, -38755 (r35) are fixed
+# (aports 3.24-stable main/busybox secfixes), takes later fixes automatically, and the check below still fails the
+# build if anything older is installed.
+# hadolint ignore=SC2046
 RUN apk add --no-cache ca-certificates 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
-      'busybox=1.37.0-r34' 'busybox-binsh=1.37.0-r34' 'ssl_client=1.37.0-r34' && \
-    for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0 \
-      busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34; do \
+      'busybox>=1.37.0-r35' 'busybox-binsh>=1.37.0-r35' 'ssl_client>=1.37.0-r35' && \
+    for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0; do \
       name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
       if [ "$installed" != "${want#*=}" ]; then \
         echo "$name is '$installed', expected ${want#*=}" >&2; exit 1; \
       fi; \
+    done && \
+    for want in busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35; do \
+      name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
+      case "$(apk version -t "$installed" "${want#*=}")" in '='|'>') ;; \
+        *) echo "$name is '$installed', expected ${want#*=} or later" >&2; exit 1 ;; esac; \
     done
 
 FROM os AS base

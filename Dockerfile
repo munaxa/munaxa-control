@@ -52,10 +52,12 @@ FROM ${NODE_IMAGE} AS os
 # hadolint ignore=SC2046
 # BusyBox is raised to 1.37.0-r32 on the same terms (2 Dec 2026): the CI scan (Grype) reports CVE-2026-140044 HIGH
 # in busybox, busybox-binsh and ssl_client 1.37.0-r31, fixed in 1.37.0-r32.
+# Moved to 1.37.0-r34 (17 Dec 2026): Alpine replaced r32 in v3.24/main, so the r32 pin no longer resolves; r34 keeps
+# the CVE-2026-140044 fix and adds CVE-2026-38754 (r33) and CVE-2026-38753 (r34) (aports 3.24-stable main/busybox secfixes).
 RUN apk add --no-cache ca-certificates 'zlib=1.4-r0' 'libssl3=3.5.10-r0' 'libcrypto3=3.5.10-r0' \
-      'busybox=1.37.0-r32' 'busybox-binsh=1.37.0-r32' 'ssl_client=1.37.0-r32' && \
+      'busybox=1.37.0-r34' 'busybox-binsh=1.37.0-r34' 'ssl_client=1.37.0-r34' && \
     for want in zlib=1.4-r0 libssl3=3.5.10-r0 libcrypto3=3.5.10-r0 \
-      busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 ssl_client=1.37.0-r32; do \
+      busybox=1.37.0-r34 busybox-binsh=1.37.0-r34 ssl_client=1.37.0-r34; do \
       name="${want%%=*}" && set -- $(apk list -I "$name" 2>/dev/null) && installed="${1#"$name"-}" && \
       if [ "$installed" != "${want#*=}" ]; then \
         echo "$name is '$installed', expected ${want#*=}" >&2; exit 1; \

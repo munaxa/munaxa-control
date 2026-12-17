@@ -13,11 +13,10 @@ export const metadata = { title: 'New customer' };
 
 /**
  * The apps whose cloud servers make a new customer's space when Control asks (they poll
- * `/products/<app>/onboardings`): School (since 29 Nov) and Work (`WORK_CLOUD_SETUP`, 17 Dec 2026).
- * Control can ask Docs too, but until its servers carry it out, choosing the Munaxa cloud for it
- * would wait forever: add it here when it ships.
+ * `/products/<app>/onboardings`): School (since 29 Nov), Work (`WORK_CLOUD_SETUP`) and Docs (the
+ * `docs-cloud-setup` task, Docs ADR-0027), both 17 Dec 2026. An app missing here would wait forever.
  */
-const CLOUD_SETUP_READY: readonly string[] = ['school', 'work'];
+const CLOUD_SETUP_READY: readonly string[] = ['school', 'work', 'docs'];
 
 /**
  * The way in (owner's mockups, 17 Dec 2026): five short steps, and nothing is made until the last

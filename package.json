@@ -46,7 +46,8 @@
       "deepmerge-ts": "^8.0.2",
       "postcss": "^8.5.25",
       "effect": "^3.22.1",
-      "cross-spawn": "^7.1.2"
+      "cross-spawn": "^7.1.2",
+      "vite": "^7.3.8"
     }
   },
   "dependencies": {

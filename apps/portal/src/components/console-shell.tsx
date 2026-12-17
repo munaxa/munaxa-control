@@ -28,6 +28,8 @@ import {
   Server,
 } from '@munaxa/icons';
 
+import { ProductMark } from './product-mark';
+
 export interface Destination {
   readonly href: string;
   readonly label: string;
@@ -37,17 +39,17 @@ export interface Destination {
     | 'plans'
     | 'subscriptions'
     | 'deployments'
-    | 'activations'
+    | 'own-server'
     | 'reports'
     | 'audit'
     | 'help';
 }
 
-/** The rail in three plain groups: daily work, things set up once, and records. */
-const GROUPS: readonly { id: string; title: string; hrefs: readonly string[] }[] = [
-  { id: 'daily', title: 'Every day', hrefs: ['/', '/customers', '/subscriptions'] },
-  { id: 'setup', title: 'Set up once', hrefs: ['/plans', '/deployments', '/activations'] },
-  { id: 'records', title: 'Records and help', hrefs: ['/reports', '/audit', '/help'] },
+/** The rail in three plain groups (17 Dec 2026 mockups): every day, set up once, and records. */
+const GROUPS: readonly { id: string; title?: string; hrefs: readonly string[] }[] = [
+  { id: 'daily', hrefs: ['/', '/customers', '/own-server'] },
+  { id: 'setup', title: 'Set up once', hrefs: ['/plans', '/deployments'] },
+  { id: 'records', title: 'Records', hrefs: ['/subscriptions', '/reports', '/audit', '/help'] },
 ];
 
 const ICONS = {
@@ -56,7 +58,7 @@ const ICONS = {
   plans: <Layers aria-hidden />,
   subscriptions: <FileKey aria-hidden />,
   deployments: <Server aria-hidden />,
-  activations: <KeyRound aria-hidden />,
+  'own-server': <KeyRound aria-hidden />,
   reports: <ChartColumn aria-hidden />,
   audit: <ScrollText aria-hidden />,
   help: <CircleHelp aria-hidden />,
@@ -76,16 +78,19 @@ const renderLink: RenderNavigationLink = ({ href, className, children, ...rest }
 export function ConsoleShell({
   destinations,
   operator,
+  needsYou,
   children,
 }: {
   destinations: readonly Destination[];
   operator: string;
+  /** How many things on Home need the operator: shown as a count beside Home. */
+  needsYou: number;
   children: ReactNode;
 }): ReactNode {
   const pathname = usePathname();
   const groups: NavigationGroup[] = GROUPS.map((group) => ({
     id: group.id,
-    title: group.title,
+    ...(group.title !== undefined && { title: group.title }),
     items: destinations
       .filter((d) => group.hrefs.includes(d.href))
       .map((d) => ({
@@ -94,6 +99,14 @@ export function ConsoleShell({
         label: d.label,
         icon: ICONS[d.icon],
         active: d.href === '/' ? pathname === '/' : pathname.startsWith(d.href),
+        ...(d.href === '/' &&
+          needsYou > 0 && {
+            badge: (
+              <span className="control-count" aria-label={`${needsYou} need you`}>
+                {needsYou}
+              </span>
+            ),
+          }),
       })),
   })).filter((group) => group.items.length > 0);
 
@@ -103,10 +116,16 @@ export function ConsoleShell({
         sidebar={
           <Sidebar
             variant="flush"
+            className="control-rail"
             brand={(collapsed) => (
-              <span className="font-display text-lg font-semibold">
-                {collapsed ? 'm.' : 'munaxa. control'}
-              </span>
+              <Link href="/" className="flex items-center gap-2.5" aria-label="Munaxa Control">
+                <ProductMark product="group" size={collapsed ? 32 : 36} />
+                {!collapsed && (
+                  <span className="text-lg font-semibold">
+                    Munaxa <span className="font-normal opacity-70">Control</span>
+                  </span>
+                )}
+              </Link>
             )}
           >
             <SidebarNav

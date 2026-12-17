@@ -26,6 +26,9 @@ CREATE INDEX "ix_subscription_paid_until" ON "subscription" ("paid_until")
 ALTER TABLE "tenant_onboarding"
   ADD COLUMN "payment_schedule" TEXT,
   ADD COLUMN "after_onboarding_id" UUID,
+  ADD COLUMN "contract_months" INTEGER,
+  ADD CONSTRAINT "ck_onboarding_contract_months"
+    CHECK ("contract_months" IS NULL OR "contract_months" BETWEEN 1 AND 60),
   ADD CONSTRAINT "ck_onboarding_payment_schedule"
     CHECK ("payment_schedule" IS NULL OR "payment_schedule" IN ('MONTHLY', 'UPFRONT')),
   ADD CONSTRAINT "fk_onboarding_after"

@@ -230,6 +230,68 @@ describe('payments and pausing', () => {
   });
 });
 
+describe('contract length', () => {
+  it('starts a paid term of the months chosen, and renews or makes paid by months', async () => {
+    const planVersionId = await publishedPlan('docs', { billingPeriod: 'MONTHLY', trialDays: 14 });
+    const result = await call<{ ownServer: { subscriptionId: string; licenceId: string }[] }>(
+      'post',
+      '/admin/customers/setup',
+      {
+        customer: { name: 'Aqaba Marine' },
+        apps: [
+          {
+            product: 'docs',
+            kind: 'OWN_SERVER',
+            plan: { planVersionId, start: 'ACTIVE', paymentSchedule: 'UPFRONT', contractMonths: 6 },
+          },
+        ],
+      },
+    );
+    const id = result.ownServer[0]!.subscriptionId;
+    const sub = await call<Sub & { expiresAt: string; licences: { expiresAt: string }[] }>(
+      'get',
+      `/admin/subscriptions/${id}`,
+    );
+    expect(sub.expiresAt).toBe('2027-05-01T09:00:00.000Z');
+    expect(sub.licences[0]!.expiresAt.slice(0, 10)).toBe('2027-05-01');
+
+    const renewed = await call<Sub & { expiresAt: string }>(
+      'post',
+      `/admin/subscriptions/${id}/transitions`,
+      { event: 'RENEW', expectedVersion: sub.version, months: 12 },
+    );
+    // From the end of the paid term, never from today: renewing early loses nothing.
+    expect(renewed.expiresAt).toBe('2028-05-01T09:00:00.000Z');
+
+    const own = await call<{ id: string; licences: { id: string }[] }[]>(
+      'get',
+      '/admin/subscriptions?runsOn=OWN_SERVER',
+    );
+    expect(own.map((s) => s.id)).toEqual([id]);
+    expect(own[0]!.licences).toHaveLength(1);
+    const cloud = await call<unknown[]>('get', '/admin/subscriptions?runsOn=CLOUD');
+    expect(cloud).toEqual([]);
+  });
+
+  it('refuses a contract length out of range', async () => {
+    const planVersionId = await publishedPlan('docs', { billingPeriod: 'MONTHLY', trialDays: 0 });
+    const response = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({
+        customer: { name: 'Too long' },
+        apps: [
+          {
+            product: 'docs',
+            kind: 'OWN_SERVER',
+            plan: { planVersionId, start: 'ACTIVE', contractMonths: 61 },
+          },
+        ],
+      });
+    expect(response.status).toBe(422);
+  });
+});
+
 describe("an app on the customer's own server", () => {
   it('is made with its licence in the guided setup, and gives one setup file', async () => {
     const planVersionId = await publishedPlan('docs', { billingPeriod: 'YEARLY', trialDays: 0 });

@@ -31,6 +31,8 @@ export interface CreateSubscription {
   readonly reason?: string | undefined;
   /** How the customer pays. `MONTHLY` payments are recorded one by one ({@link recordPayment}). */
   readonly paymentSchedule?: PaymentSchedule | undefined;
+  /** A paid term of this many months from the start, instead of one billing period. */
+  readonly contractMonths?: number | undefined;
 }
 
 /** How a customer pays. Control records it; it is not connected to any payment portal. */
@@ -51,6 +53,8 @@ export interface TransitionRequest {
   readonly reason?: string | undefined;
   /** For `ACTIVATE` and `RENEW`: the end of the new term. Defaults to one billing period. */
   readonly expiresAt?: Date | undefined;
+  /** For `ACTIVATE` and `RENEW`, instead of `expiresAt`: this many months from the term's base. */
+  readonly months?: number | undefined;
 }
 
 /** `from` plus whole calendar months, in UTC. */
@@ -102,14 +106,21 @@ export class SubscriptionsService {
     status?: string | undefined;
     customerId?: string | undefined;
     expiringBefore?: Date | undefined;
+    runsOn?: 'CLOUD' | 'OWN_SERVER' | undefined;
     limit: number;
     offset: number;
   }) {
     return this.prisma.subscription.findMany({
       where: {
         ...(query.status !== undefined && { status: query.status }),
-        ...(query.product !== undefined && { tenant: { product: query.product } }),
-        ...(query.customerId !== undefined && { tenant: { customerId: query.customerId } }),
+        // One `tenant` condition holding every filter on it (two spreads would keep only the last).
+        tenant: {
+          ...(query.product !== undefined && { product: query.product }),
+          ...(query.customerId !== undefined && { customerId: query.customerId }),
+          ...(query.runsOn !== undefined && {
+            deploymentType: query.runsOn === 'OWN_SERVER' ? 'ON_PREMISES' : 'SAAS',
+          }),
+        },
         ...(query.expiringBefore !== undefined && {
           status: { notIn: ['CANCELLED'] },
           OR: [
@@ -119,8 +130,14 @@ export class SubscriptionsService {
         }),
       },
       include: {
-        tenant: { include: { customer: true } },
+        tenant: { include: { customer: true, installations: { where: { status: 'ACTIVE' } } } },
         planVersion: { include: { plan: true } },
+        licences: {
+          where: { revokedAt: null },
+          orderBy: { issuedAt: 'desc' },
+          take: 1,
+          select: { id: true, expiresAt: true, issuedAt: true },
+        },
       },
       orderBy: [{ expiresAt: 'asc' }, { createdAt: 'desc' }],
       skip: query.offset,
@@ -188,7 +205,11 @@ export class SubscriptionsService {
       if (version.trialDays <= 0) throw invalid('This plan version offers no trial.');
       trialEndsAt = new Date(startsAt.getTime() + version.trialDays * DAY);
     } else {
-      expiresAt = input.expiresAt ?? addPeriod(startsAt, version);
+      expiresAt =
+        input.expiresAt ??
+        (input.contractMonths === undefined
+          ? addPeriod(startsAt, version)
+          : addMonths(startsAt, input.contractMonths));
       if (expiresAt === null)
         throw invalid('This plan version has no billing period; state the term end.');
       if (expiresAt <= startsAt) throw invalid('The term must end after it starts.');
@@ -286,7 +307,11 @@ export class SubscriptionsService {
         // shortens what was paid for.
         const base =
           current.expiresAt !== null && current.expiresAt > now ? current.expiresAt : now;
-        const expiresAt = request.expiresAt ?? addPeriod(base, current.planVersion);
+        const expiresAt =
+          request.expiresAt ??
+          (request.months === undefined
+            ? addPeriod(base, current.planVersion)
+            : addMonths(base, request.months));
         if (expiresAt === null)
           throw invalid('This plan version has no billing period; state the term end.');
         if (expiresAt <= now) throw invalid('The new term must end in the future.');

@@ -26,14 +26,14 @@ import type { Plan } from '@/lib/types';
 
 import { createPlan } from '../../actions';
 
-export const metadata = { title: 'Plans' };
+export const metadata = { title: 'Plans and prices' };
 
 export default async function PlansPage(): Promise<ReactNode> {
   const plans = await apiGet<Plan[]>('/admin/plans', '/plans');
   return (
     <Page>
       <PageHeader
-        title="Plans"
+        title="Plans and prices"
         description="The packages you sell for each app: what is included and the price. When you change a plan's terms you create a new version, so customers who already bought it keep what they bought."
       />
       <Card>

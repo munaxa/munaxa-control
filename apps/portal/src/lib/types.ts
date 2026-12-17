@@ -70,8 +70,12 @@ export interface SubscriptionSummary {
   expiresAt: string | null;
   graceUntil: string | null;
   cancelledAt: string | null;
+  paymentSchedule?: 'MONTHLY' | 'UPFRONT' | null;
+  paidUntil?: string | null;
   planVersion: PlanVersion & { plan: Plan };
-  tenant?: Tenant & { customer: Customer };
+  tenant?: Tenant & { customer: Customer; installations?: Installation[] };
+  /** The newest licence still in force (own server), from the list. */
+  licences?: { id: string; expiresAt: string | null; issuedAt: string }[];
 }
 
 export interface Tenant {
@@ -150,6 +154,36 @@ export interface Dashboard {
   tenantsByProduct: Record<string, number>;
   expiringWithin30Days: number;
   licencesExpiringWithin30Days: number;
+  /** Apps on customers' own servers (licence files). */
+  ownServerApps: number;
+  /** Monthly payments past due. */
+  latePayments: number;
+}
+
+/** One line of Home's "Needs you" list (`GET /admin/reports/needs-you`). */
+export interface NeedsYouItem {
+  kind: 'LATE_PAYMENT' | 'SETUP_FAILED' | 'TRIAL_ENDING' | 'TERM_ENDING' | 'PAUSED';
+  customer: { id: string; name: string };
+  product: string;
+  where: 'CLOUD' | 'OWN_SERVER';
+  tenantLinkId: string | null;
+  subscriptionId: string | null;
+  onboardingId: string | null;
+  version: number | null;
+  status: string | null;
+  plan: string | null;
+  /** Paid until (late, paused), trial or term end, or when the set-up failed. */
+  date: string | null;
+  daysLate: number;
+  failure: string | null;
+}
+
+/** How a subscription is paid: recorded by hand; Control takes no payments. */
+export interface PaymentState {
+  schedule: 'MONTHLY' | 'UPFRONT' | null;
+  paidUntil: string | null;
+  late: boolean;
+  daysLate: number;
 }
 
 export interface Onboarding {
@@ -158,6 +192,8 @@ export interface Onboarding {
   tenantSlug: string;
   displayName: string;
   organisation: string;
+  /** Another app of the same setup that makes the shared organisation first, or null. */
+  afterOnboardingId?: string | null;
   status: 'PENDING' | 'DONE' | 'FAILED';
   failure: string | null;
   invitation: string | null;

@@ -27,14 +27,14 @@ import type { Deployment } from '@/lib/types';
 
 import { createDeployment, issueCredential, revokeCredential } from '../../actions';
 
-export const metadata = { title: 'Deployments' };
+export const metadata = { title: 'App servers' };
 
 export default async function DeploymentsPage(): Promise<ReactNode> {
   const deployments = await apiGet<Deployment[]>('/admin/deployments', '/deployments');
   return (
     <Page>
       <PageHeader
-        title="Deployments"
+        title="App servers"
         description="Set up once per app, then left alone: each running copy of Docs, Work or School on AWS (for example docs-nonprod), and the key it uses to ask Control what each customer may use. You don't need this page to add customers."
       />
       {deployments.map((d) => (

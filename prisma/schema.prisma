@@ -91,6 +91,7 @@ model TenantOnboarding {
   afterOnboardingId String?  @map("after_onboarding_id") @db.Uuid
   /// For the subscription started when the tenant is made: `MONTHLY`, `UPFRONT` or null.
   paymentSchedule String?    @map("payment_schedule")
+  contractMonths  Int?       @map("contract_months")
   /// Cleared when the tenant is made.
   adminEmail     String?   @map("admin_email")
   adminFirstName String?   @map("admin_first_name")

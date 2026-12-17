@@ -5,8 +5,11 @@
   "description": "Munaxa Control Super Admin portal — Next.js App Router behind the Munaxa Identity front door.",
   "license": "UNLICENSED",
   "scripts": {
+    "predev": "pnpm run sync:brand",
     "dev": "next dev --port 3200",
+    "prebuild": "pnpm run sync:brand",
     "build": "next build",
+    "sync:brand": "munaxa-sync-brand group public && munaxa-sync-brand docs public && munaxa-sync-brand work public && munaxa-sync-brand school public",
     "start": "next start --port 3200",
     "lint": "eslint .",
     "typecheck": "tsc -p tsconfig.json --noEmit",

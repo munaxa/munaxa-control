@@ -17,6 +17,8 @@ export interface SetupPlan {
   readonly start: 'TRIAL' | 'ACTIVE';
   /** How the customer pays, once paying. Recorded only; Control takes no payments. */
   readonly paymentSchedule?: PaymentSchedule | undefined;
+  /** How long the paid term (or own-server licence) runs, in months, when it starts paid. */
+  readonly contractMonths?: number | undefined;
 }
 
 /** The customer's administrator, invited by email to the customer's Munaxa organisation. */
@@ -264,6 +266,7 @@ export class CustomerSetupService {
                 planVersionId: app.plan.planVersionId,
                 start: app.plan.start,
                 paymentSchedule: app.plan.paymentSchedule,
+                contractMonths: app.plan.contractMonths,
               },
               requestId,
             );
@@ -309,6 +312,7 @@ export class CustomerSetupService {
         planVersionId: app.plan.planVersionId,
         start: app.plan.start,
         paymentSchedule: app.plan.paymentSchedule,
+        contractMonths: app.plan.contractMonths,
       },
       requestId,
     );

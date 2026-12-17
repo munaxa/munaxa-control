@@ -17,6 +17,8 @@ const listQuery = pageSchema.extend({
     .optional(),
   customerId: z.string().uuid().optional(),
   expiringBefore: isoDate.optional(),
+  /** `OWN_SERVER`: only apps on the customer's own server (licence files); `CLOUD`: the rest. */
+  runsOn: z.enum(['CLOUD', 'OWN_SERVER']).optional(),
 });
 
 const paymentSchedule = z.enum(['MONTHLY', 'UPFRONT']);
@@ -35,6 +37,8 @@ const transitionBody = z.object({
   event: z.nativeEnum(LifecycleEvent),
   expectedVersion,
   expiresAt: isoDate.optional(),
+  /** For `ACTIVATE` and `RENEW`: a new term of this many months instead of a date. */
+  months: z.number().int().min(1).max(60).optional(),
   reason: reasonSchema.optional(),
 });
 

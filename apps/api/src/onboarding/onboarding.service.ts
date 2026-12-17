@@ -71,6 +71,7 @@ export interface OnboardingRequest {
         readonly planVersionId: string;
         readonly start: 'TRIAL' | 'ACTIVE';
         readonly paymentSchedule?: 'MONTHLY' | 'UPFRONT' | undefined;
+        readonly contractMonths?: number | undefined;
       }
     | undefined;
 }
@@ -106,6 +107,7 @@ const OPERATOR_VIEW = {
   existingOrganisation: true,
   afterOnboardingId: true,
   paymentSchedule: true,
+  contractMonths: true,
   start: true,
   status: true,
   failure: true,
@@ -362,6 +364,7 @@ export class OnboardingService {
         existingOrganisation,
         afterOnboardingId: input.after ?? null,
         paymentSchedule: input.plan?.paymentSchedule ?? null,
+        contractMonths: input.plan?.contractMonths ?? null,
         adminEmail: input.administrator.email.trim().toLowerCase(),
         adminFirstName: input.administrator.firstName ?? null,
         adminLastName: input.administrator.lastName ?? null,
@@ -562,6 +565,7 @@ export class OnboardingService {
             planVersionId: row.planVersionId,
             start: row.start as 'TRIAL' | 'ACTIVE',
             paymentSchedule: (row.paymentSchedule as 'MONTHLY' | 'UPFRONT' | null) ?? undefined,
+            contractMonths: row.contractMonths ?? undefined,
             reason: `New ${row.product} tenant ${row.tenantSlug} (${row.createdBy})`,
           },
           requestId,

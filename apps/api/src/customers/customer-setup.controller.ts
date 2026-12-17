@@ -26,6 +26,7 @@ const plan = z
     planVersionId: z.string().uuid(),
     start: z.enum(['TRIAL', 'ACTIVE']),
     paymentSchedule: z.enum(['MONTHLY', 'UPFRONT']).optional(),
+    contractMonths: z.number().int().min(1).max(60).optional(),
   })
   .strict();
 

@@ -12,11 +12,12 @@ import { planCards } from '@/lib/wizard';
 export const metadata = { title: 'New customer' };
 
 /**
- * The apps whose cloud servers already make a new customer's space when Control asks (they poll
- * `/products/<app>/onboardings`). Control can ask Docs and Work too, but until their servers
- * carry it out, choosing the Munaxa cloud for them would wait forever: add each here when it ships.
+ * The apps whose cloud servers make a new customer's space when Control asks (they poll
+ * `/products/<app>/onboardings`): School (since 29 Nov) and Work (`WORK_CLOUD_SETUP`, 17 Dec 2026).
+ * Control can ask Docs too, but until its servers carry it out, choosing the Munaxa cloud for it
+ * would wait forever: add it here when it ships.
  */
-const CLOUD_SETUP_READY: readonly string[] = ['school'];
+const CLOUD_SETUP_READY: readonly string[] = ['school', 'work'];
 
 /**
  * The way in (owner's mockups, 17 Dec 2026): five short steps, and nothing is made until the last

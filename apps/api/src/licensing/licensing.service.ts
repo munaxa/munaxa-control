@@ -20,6 +20,7 @@ import { CLOCK, type Clock } from '../core/clock';
 import { conflict, invalid, notFound } from '../core/errors';
 import { newId } from '../core/ids';
 import { PrismaService, type Transaction } from '../core/prisma.service';
+import { zipOf } from '../core/zip';
 import { snapshotOf } from '../entitlements/snapshot';
 import { termOf } from '../subscriptions/subscriptions.service';
 
@@ -320,6 +321,122 @@ export class LicensingService implements OnModuleInit {
     };
   }
 
+  /**
+   * The one file an operator sends a customer's IT team for an app on its own server: a ZIP with
+   * the newest licence of the subscription's current server, the settings the app reads (licence
+   * path, installation, public keys, tenant id) and a short README. Public keys only; the licence is
+   * already signed and is useless on any other server. Downloading it is recorded.
+   */
+  async setupFile(
+    principal: Principal,
+    subscriptionId: string,
+    requestId?: string,
+  ): Promise<{ filename: string; body: Buffer }> {
+    const subscription = await this.prisma.subscription.findUnique({
+      where: { id: subscriptionId },
+      include: { tenant: { include: { customer: { select: { name: true } } } } },
+    });
+    if (subscription === null) throw notFound('The subscription');
+    const tenant = subscription.tenant;
+    if (tenant.deploymentType !== DeploymentType.ON_PREMISES) {
+      throw invalid('A cloud app has no setup file: its deployment is served by Control.');
+    }
+    const licence = await this.prisma.licence.findFirst({
+      where: {
+        subscriptionId,
+        revokedAt: null,
+        installation: { status: 'ACTIVE' },
+      },
+      orderBy: { issuedAt: 'desc' },
+      include: { installation: true },
+    });
+    if (licence === null || licence.installation === null) {
+      throw conflict(
+        'NO_LICENCE',
+        "This app has no current licence for a server. Renew it, or issue one on the subscription's page.",
+      );
+    }
+    const installation = licence.installation;
+    const product = tenant.product;
+    const name =
+      { docs: 'Munaxa Docs', work: 'Munaxa Work', school: 'Munaxa School' }[product] ?? product;
+    const path = `/etc/munaxa/${product}.license`;
+    const env = [
+      `# ${name} on ${tenant.customer.name}'s own server.`,
+      `# Made by Munaxa Control on ${this.clock.now().toISOString().slice(0, 10)}. Public values only.`,
+      'LICENSING_MODE=LICENSE_FILE',
+      `LICENSE_FILE_PATH=${path}`,
+      `LICENSE_INSTALLATION_ID=${installation.installationRef}`,
+      `LICENSE_PUBLIC_KEYS='${JSON.stringify(this.keys)}'`,
+      '# The tenant id this licence is for: set the server up with this organisation id.',
+      `MUNAXA_TENANT_ID=${tenant.tenantRef}`,
+      '',
+    ].join('\n');
+    const readme = [
+      `${name}: setup for ${tenant.customer.name}`,
+      '',
+      'This folder holds everything the server needs to run on its licence:',
+      '',
+      `  ${product}.license   the signed licence, valid until ${licence.expiresAt?.toISOString().slice(0, 10) ?? 'its term ends'}`,
+      `  ${product}.env       the settings the app reads`,
+      '',
+      'On the server:',
+      `  1. Copy ${product}.license to ${path}`,
+      `  2. Add the lines of ${product}.env to the app's environment (or env file)`,
+      '  3. Start (or restart) the app.',
+      '',
+      'Renewing: Munaxa sends a new setup file. Copy the new licence over the old one;',
+      'the app reads it again within a minute. Nothing else changes.',
+      '',
+      'Moving to a new server: ask Munaxa first. The licence works on this server only.',
+      '',
+    ].join('\n');
+    const now = this.clock.now();
+    const body = zipOf(
+      [
+        { name: `${product}.license`, body: armorLicense(licence.token) },
+        { name: `${product}.env`, body: env },
+        { name: 'README.txt', body: readme },
+      ],
+      now,
+    );
+    await this.prisma.$transaction((tx) =>
+      this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.SETUP_FILE_DOWNLOADED,
+          customerId: tenant.customerId,
+          tenantLinkId: tenant.id,
+          product,
+          subscriptionId,
+          licenceId: licence.id,
+          installationId: licence.installationId,
+          payload: { installationRef: installation.installationRef },
+        },
+        requestId,
+      ),
+    );
+    const slugged =
+      tenant.customer.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'customer';
+    return { filename: `munaxa-${product}-setup-${slugged}.zip`, body };
+  }
+
+  /** Registers an installation inside the caller's transaction (the guided setup). */
+  registerIn(
+    tx: Transaction,
+    principal: Principal,
+    tenant: { id: string; customerId: string; product: string; deploymentType: string },
+    installationRef: string,
+    requestId?: string,
+  ) {
+    return this.register(tx, principal, tenant, installationRef, requestId);
+  }
+
   private async register(
     tx: Transaction,
     principal: Principal,
@@ -356,7 +473,8 @@ export class LicensingService implements OnModuleInit {
     return installation;
   }
 
-  private async issueIn(
+  /** {@link issue} inside the caller's transaction (the guided setup issues one with the rest). */
+  async issueIn(
     tx: Transaction,
     principal: Principal,
     subscriptionId: string,

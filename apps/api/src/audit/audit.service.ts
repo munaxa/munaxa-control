@@ -22,6 +22,9 @@ export const AuditAction = {
   ONBOARDING_RETRIED: 'control.onboarding.retried',
   ONBOARDING_COMPLETED: 'control.onboarding.completed',
   ONBOARDING_FAILED: 'control.onboarding.failed',
+  PAYMENT_RECORDED: 'control.subscription.payment_recorded',
+  PAYMENT_SCHEDULE_SET: 'control.subscription.payment_schedule_set',
+  SETUP_FILE_DOWNLOADED: 'control.licence.setup_file_downloaded',
 } as const;
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 

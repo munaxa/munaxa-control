@@ -22,43 +22,74 @@ const customer = z
   .strict();
 
 const plan = z
-  .object({ planVersionId: z.string().uuid(), start: z.enum(['TRIAL', 'ACTIVE']) })
+  .object({
+    planVersionId: z.string().uuid(),
+    start: z.enum(['TRIAL', 'ACTIVE']),
+    paymentSchedule: z.enum(['MONTHLY', 'UPFRONT']).optional(),
+  })
   .strict();
 
-const app = z.discriminatedUnion('product', [
+const administrator = z
+  .object({
+    email: z.string().trim().email().max(254),
+    firstName: name(100).optional(),
+    lastName: name(100).optional(),
+  })
+  .strict();
+
+/** Docs or Work in the Munaxa cloud, made for the customer (no first sign-in needed). */
+const newCloud = (product: 'docs' | 'work') =>
   z
     .object({
-      product: z.literal('docs'),
-      sightingId: z.string().uuid(),
-      displayName: name(200).optional(),
-      plan: plan.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      product: z.literal('work'),
-      sightingId: z.string().uuid(),
-      displayName: name(200).optional(),
-      plan: plan.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      product: z.literal('school'),
+      product: z.literal(product),
+      kind: z.literal('NEW_CLOUD'),
       deploymentId: z.string().uuid().optional(),
-      tenant: z.object({ slug, name: name(200) }).strict(),
-      organisation: organisation.optional(),
-      existingOrganisation: z.boolean().optional(),
-      administrator: z
-        .object({
-          email: z.string().trim().email().max(254),
-          firstName: name(100).optional(),
-          lastName: name(100).optional(),
-        })
-        .strict(),
+      organisation,
+      displayName: name(200).optional(),
+      administrator,
       plan: plan.optional(),
     })
-    .strict(),
+    .strict();
+
+/** Any app on the customer's own server: tenant, subscription, installation and licence. */
+const ownServer = z
+  .object({
+    product: z.enum(['docs', 'work', 'school']),
+    kind: z.literal('OWN_SERVER'),
+    displayName: name(200).optional(),
+    plan,
+  })
+  .strict();
+
+const sighted = (product: 'docs' | 'work') =>
+  z
+    .object({
+      product: z.literal(product),
+      sightingId: z.string().uuid(),
+      displayName: name(200).optional(),
+      plan: plan.optional(),
+    })
+    .strict();
+
+const school = z
+  .object({
+    product: z.literal('school'),
+    deploymentId: z.string().uuid().optional(),
+    tenant: z.object({ slug, name: name(200) }).strict(),
+    organisation: organisation.optional(),
+    existingOrganisation: z.boolean().optional(),
+    administrator,
+    plan: plan.optional(),
+  })
+  .strict();
+
+const app = z.union([
+  ownServer,
+  newCloud('docs'),
+  newCloud('work'),
+  sighted('docs'),
+  sighted('work'),
+  school,
 ]);
 
 const apps = z.array(app).max(3);
@@ -67,7 +98,7 @@ const addBody = z.object({ apps: apps.min(1) }).strict();
 
 type AppBody = z.infer<typeof app>;
 const toApp = (a: AppBody) =>
-  a.product === 'school'
+  'tenant' in a
     ? {
         product: a.product,
         deploymentId: a.deploymentId,

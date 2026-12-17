@@ -306,8 +306,9 @@ function AppsStep({
               </fieldset>
               {!cloud[app] && (
                 <p className="text-xs text-muted-foreground">
-                  No Munaxa cloud server for {APP_LABEL[app]} in App servers yet: their own server
-                  only.
+                  {app === 'school'
+                    ? 'No Munaxa cloud server for School in App servers yet: their own server only.'
+                    : `Munaxa cloud: not ready yet for ${APP_LABEL[app]}. For a customer already using ${APP_LABEL[app]} in the cloud, create the customer, then use Add an app on their page.`}
                 </p>
               )}
             </div>

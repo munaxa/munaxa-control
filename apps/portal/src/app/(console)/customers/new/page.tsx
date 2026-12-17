@@ -12,6 +12,13 @@ import { planCards } from '@/lib/wizard';
 export const metadata = { title: 'New customer' };
 
 /**
+ * The apps whose cloud servers already make a new customer's space when Control asks (they poll
+ * `/products/<app>/onboardings`). Control can ask Docs and Work too, but until their servers
+ * carry it out, choosing the Munaxa cloud for them would wait forever: add each here when it ships.
+ */
+const CLOUD_SETUP_READY: readonly string[] = ['school'];
+
+/**
  * The way in (owner's mockups, 17 Dec 2026): five short steps, and nothing is made until the last
  * one (`POST /admin/customers/setup`, one transaction). Without the permissions to sell, the page
  * says so: the API would refuse the request anyway.
@@ -37,7 +44,8 @@ export default async function NewCustomerPage(): Promise<ReactNode> {
     apiGet<Plan[]>('/admin/plans', '/customers/new'),
     apiGet<Deployment[]>('/admin/deployments', '/customers/new'),
   ]);
-  const has = (product: string) => deployments.some((d) => d.product === product);
+  const has = (product: string) =>
+    CLOUD_SETUP_READY.includes(product) && deployments.some((d) => d.product === product);
   return (
     <Page width="content">
       <PageHeader

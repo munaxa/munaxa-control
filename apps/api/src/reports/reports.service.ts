@@ -8,11 +8,7 @@ import { paymentStateOf, termOf } from '../subscriptions/subscriptions.service';
 
 /** What the Home page asks the operator to look at, most urgent first. */
 export type NeedsYouKind =
-  | 'LATE_PAYMENT'
-  | 'PAUSED'
-  | 'TRIAL_ENDING'
-  | 'TERM_ENDING'
-  | 'SETUP_FAILED';
+  'LATE_PAYMENT' | 'PAUSED' | 'TRIAL_ENDING' | 'TERM_ENDING' | 'SETUP_FAILED';
 
 const ORDER: Record<NeedsYouKind, number> = {
   LATE_PAYMENT: 0,

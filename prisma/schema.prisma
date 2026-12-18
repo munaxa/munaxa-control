@@ -86,6 +86,12 @@ model TenantOnboarding {
   /// The customer's existing organisation (used by Docs or Work): the deployment gets an approval
   /// this service signs so Identity lets it serve that organisation (Identity ADR-0011).
   existingOrganisation Boolean @default(false) @map("existing_organisation")
+  /// Another request of the same customer that makes the shared organisation first: this one is
+  /// not handed to its deployment until that one is done.
+  afterOnboardingId String?  @map("after_onboarding_id") @db.Uuid
+  /// For the subscription started when the tenant is made: `MONTHLY`, `UPFRONT` or null.
+  paymentSchedule String?    @map("payment_schedule")
+  contractMonths  Int?       @map("contract_months")
   /// Cleared when the tenant is made.
   adminEmail     String?   @map("admin_email")
   adminFirstName String?   @map("admin_first_name")
@@ -110,6 +116,8 @@ model TenantOnboarding {
   customer    Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
   planVersion PlanVersion?      @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
   tenantLink  TenantLink?       @relation(fields: [tenantLinkId], references: [id], onDelete: Restrict)
+  after       TenantOnboarding? @relation("OnboardingAfter", fields: [afterOnboardingId], references: [id], onDelete: Restrict, map: "fk_onboarding_after")
+  followers   TenantOnboarding[] @relation("OnboardingAfter")
 
   @@unique([product, tenantSlug], map: "uq_onboarding_product_slug")
   @@unique([product, organisation], map: "uq_onboarding_product_organisation")
@@ -231,6 +239,11 @@ model Subscription {
   featureOverrides Json      @default("{\"add\":[],\"remove\":[]}") @map("feature_overrides")
   /// `{ "<limit key>": <integer> | null }`, replacing the plan's ceiling for that key.
   limitOverrides   Json      @default("{}") @map("limit_overrides")
+  /// How the customer pays: `MONTHLY` (each payment recorded by hand), `UPFRONT`, or null (not
+  /// recorded). Control has no payment portal; nothing here moves money.
+  paymentSchedule  String?   @map("payment_schedule")
+  /// `MONTHLY` only: the end of the last month an operator recorded as paid. Late when past.
+  paidUntil        DateTime? @map("paid_until") @db.Timestamptz(6)
   version          Int       @default(1)
   createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   createdBy        String    @map("created_by")

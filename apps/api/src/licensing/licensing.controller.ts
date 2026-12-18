@@ -100,6 +100,23 @@ export class LicensingAdminController {
       .send(file.body);
   }
 
+  /** One ZIP for the customer's IT team: licence, settings and a README (own-server apps). */
+  @Get('subscriptions/:id/setup-file')
+  @RequirePermission(ControlPermission.LICENCES_ISSUE)
+  @Header('Cache-Control', 'no-store')
+  async setupFile(
+    @CurrentOperator() operator: OperatorPrincipal,
+    @Param('id', new ZodPipe(uuidParam)) id: string,
+    @Res() response: Response,
+    @RequestId() requestId?: string,
+  ): Promise<void> {
+    const file = await this.licensing.setupFile(operator, id, requestId);
+    response
+      .type('application/zip')
+      .setHeader('Content-Disposition', `attachment; filename="${file.filename}"`)
+      .send(file.body);
+  }
+
   @Get('licences/:id/download')
   @RequirePermission(ControlPermission.LICENCES_ISSUE)
   @Header('Cache-Control', 'no-store')

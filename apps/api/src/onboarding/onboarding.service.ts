@@ -56,13 +56,24 @@ export interface OnboardingRequest {
   readonly organisation?: string | undefined;
   /** The organisation is the customer's existing one (Docs or Work): Control approves School for it. */
   readonly existingOrganisation?: boolean | undefined;
+  /**
+   * Another request of the same customer, made in the same setup, that creates the organisation
+   * this one joins: this request reaches its deployment only once that one is done.
+   */
+  readonly after?: string | undefined;
   readonly administrator: {
     readonly email: string;
     readonly firstName?: string | undefined;
     readonly lastName?: string | undefined;
   };
   readonly plan?:
-    { readonly planVersionId: string; readonly start: 'TRIAL' | 'ACTIVE' } | undefined;
+    | {
+        readonly planVersionId: string;
+        readonly start: 'TRIAL' | 'ACTIVE';
+        readonly paymentSchedule?: 'MONTHLY' | 'UPFRONT' | undefined;
+        readonly contractMonths?: number | undefined;
+      }
+    | undefined;
 }
 
 export type OnboardingReport =
@@ -74,8 +85,11 @@ export type OnboardingReport =
     }
   | { readonly outcome: 'failed'; readonly reason: string };
 
-/** The products whose deployments carry out a "new tenant" request. School only, for now. */
-export const ONBOARDING_PRODUCTS: readonly Product[] = ['school'];
+/**
+ * The products whose deployments carry out a "new tenant" request: School since 29 Nov 2026, Docs
+ * and Work since the Control redesign (17 Dec 2026), so no customer waits for a first sign-in.
+ */
+export const ONBOARDING_PRODUCTS: readonly Product[] = ['school', 'docs', 'work'];
 
 /** Identity's grammar for an organisation it creates (3-64 characters). */
 const ORGANISATION_KEY = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
@@ -91,6 +105,9 @@ const OPERATOR_VIEW = {
   displayName: true,
   organisation: true,
   existingOrganisation: true,
+  afterOnboardingId: true,
+  paymentSchedule: true,
+  contractMonths: true,
   start: true,
   status: true,
   failure: true,
@@ -174,7 +191,7 @@ export class OnboardingService {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw conflict(
           'ONBOARDING_EXISTS',
-          'A new school with that code or organisation was already asked for.',
+          'A new tenant with that code or organisation was already asked for.',
         );
       }
       throw error;
@@ -202,7 +219,7 @@ export class OnboardingService {
     }
     if (isReservedOrganisation(organisation)) {
       throw invalid(
-        "That organisation is Munaxa's own. A customer's school always has its own organisation.",
+        "That organisation is Munaxa's own. A customer always has its own organisation.",
         { field: 'organisation' },
       );
     }
@@ -215,7 +232,7 @@ export class OnboardingService {
       (input.customerId === undefined || input.organisation === undefined)
     ) {
       throw invalid(
-        "Name the existing customer and its organisation to add the school to the customer's organisation.",
+        "Name the existing customer and its organisation to add the app to the customer's organisation.",
         { field: 'organisation' },
       );
     }
@@ -278,13 +295,33 @@ export class OnboardingService {
         throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot gain tenants.');
       }
     }
+    if (input.after !== undefined) {
+      // Joining the organisation another request of this customer makes, in the same setup.
+      const first = await tx.tenantOnboarding.findUnique({ where: { id: input.after } });
+      if (
+        first === null ||
+        first.customerId !== customerId ||
+        first.organisation !== organisation ||
+        first.product === input.product ||
+        first.status === 'FAILED' ||
+        !existingOrganisation
+      ) {
+        throw invalid("The app can join only this customer's own organisation.", {
+          field: 'organisation',
+        });
+      }
+    }
     if (existingOrganisation) {
       // Joining an existing organisation lets this product's deployment serve everybody in it,
-      // so it is approved only for a customer that already has Docs or Work, and never for an
-      // organisation another customer's request named (security review of ADR-0011, finding 1).
-      const products = await tx.tenantLink.count({
-        where: { customerId, product: { in: ['docs', 'work'] } },
-      });
+      // so it is approved only for a customer that already has Docs or Work (or asked for one in
+      // this same setup), and never for an organisation another customer's request named
+      // (security review of ADR-0011, finding 1).
+      const products =
+        input.after !== undefined
+          ? 1
+          : await tx.tenantLink.count({
+              where: { customerId, product: { in: ['docs', 'work'] } },
+            });
       if (products === 0) {
         throw invalid(
           'This customer has no Docs or Work tenant, so it has no organisation to join yet.',
@@ -311,7 +348,7 @@ export class OnboardingService {
     if (taken !== null) {
       throw conflict(
         'ONBOARDING_EXISTS',
-        'A new school with that code or organisation was already asked for.',
+        'A new tenant with that code or organisation was already asked for.',
       );
     }
 
@@ -325,6 +362,9 @@ export class OnboardingService {
         displayName: input.name,
         organisation,
         existingOrganisation,
+        afterOnboardingId: input.after ?? null,
+        paymentSchedule: input.plan?.paymentSchedule ?? null,
+        contractMonths: input.plan?.contractMonths ?? null,
         adminEmail: input.administrator.email.trim().toLowerCase(),
         adminFirstName: input.administrator.firstName ?? null,
         adminLastName: input.administrator.lastName ?? null,
@@ -346,6 +386,7 @@ export class OnboardingService {
           slug: onboarding.tenantSlug,
           organisation,
           existingOrganisation,
+          after: onboarding.afterOnboardingId,
           planVersionId: onboarding.planVersionId,
         },
       },
@@ -389,7 +430,13 @@ export class OnboardingService {
   async pendingFor(service: ServicePrincipal, product: string) {
     if (product !== service.product) throw notFound('The product');
     const rows = await this.prisma.tenantOnboarding.findMany({
-      where: { deploymentId: service.deploymentId, product, status: 'PENDING' },
+      where: {
+        deploymentId: service.deploymentId,
+        product,
+        status: 'PENDING',
+        // A request that joins another's organisation waits until that one has made it.
+        OR: [{ afterOnboardingId: null }, { after: { status: 'DONE' } }],
+      },
       orderBy: { createdAt: 'asc' },
       take: PENDING_PAGE,
     });
@@ -517,7 +564,9 @@ export class OnboardingService {
             tenantLinkId,
             planVersionId: row.planVersionId,
             start: row.start as 'TRIAL' | 'ACTIVE',
-            reason: `New school ${row.tenantSlug} (${row.createdBy})`,
+            paymentSchedule: (row.paymentSchedule as 'MONTHLY' | 'UPFRONT' | null) ?? undefined,
+            contractMonths: row.contractMonths ?? undefined,
+            reason: `New ${row.product} tenant ${row.tenantSlug} (${row.createdBy})`,
           },
           requestId,
         );

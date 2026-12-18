@@ -6,7 +6,7 @@ import { SubscriptionTable } from '@/components/subscription-table';
 import { apiGet } from '@/lib/api';
 import type { SubscriptionSummary } from '@/lib/types';
 
-export const metadata = { title: 'Subscriptions' };
+export const metadata = { title: 'All subscriptions' };
 
 const STATUSES = [
   'TRIAL',
@@ -37,7 +37,7 @@ export default async function SubscriptionsPage({
   return (
     <Page>
       <PageHeader
-        title="Subscriptions"
+        title="All subscriptions"
         description="A subscription is one customer on one plan for one app, with a start, an end and a status. Start one from the customer's page."
       />
       <form className="flex flex-wrap gap-2">

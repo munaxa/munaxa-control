@@ -29,6 +29,22 @@ export interface CreateSubscription {
   /** End of the paid term. Defaults to one billing period from the start. */
   readonly expiresAt?: Date | undefined;
   readonly reason?: string | undefined;
+  /** How the customer pays. `MONTHLY` payments are recorded one by one ({@link recordPayment}). */
+  readonly paymentSchedule?: PaymentSchedule | undefined;
+  /** A paid term of this many months from the start, instead of one billing period. */
+  readonly contractMonths?: number | undefined;
+}
+
+/** How a customer pays. Control records it; it is not connected to any payment portal. */
+export type PaymentSchedule = 'MONTHLY' | 'UPFRONT';
+
+export interface PaymentRequest {
+  readonly expectedVersion: number;
+  /** How many months the payment covers (1 to 12). */
+  readonly months: number;
+  /** Turn a paused (suspended) subscription back on in the same step. */
+  readonly resume: boolean;
+  readonly reason?: string | undefined;
 }
 
 export interface TransitionRequest {
@@ -37,6 +53,15 @@ export interface TransitionRequest {
   readonly reason?: string | undefined;
   /** For `ACTIVATE` and `RENEW`: the end of the new term. Defaults to one billing period. */
   readonly expiresAt?: Date | undefined;
+  /** For `ACTIVATE` and `RENEW`, instead of `expiresAt`: this many months from the term's base. */
+  readonly months?: number | undefined;
+}
+
+/** `from` plus whole calendar months, in UTC. */
+export function addMonths(from: Date, months: number): Date {
+  const d = new Date(from);
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d;
 }
 
 /** Add one billing period; a bespoke plan (no period) must state its term. */
@@ -81,14 +106,21 @@ export class SubscriptionsService {
     status?: string | undefined;
     customerId?: string | undefined;
     expiringBefore?: Date | undefined;
+    runsOn?: 'CLOUD' | 'OWN_SERVER' | undefined;
     limit: number;
     offset: number;
   }) {
     return this.prisma.subscription.findMany({
       where: {
         ...(query.status !== undefined && { status: query.status }),
-        ...(query.product !== undefined && { tenant: { product: query.product } }),
-        ...(query.customerId !== undefined && { tenant: { customerId: query.customerId } }),
+        // One `tenant` condition holding every filter on it (two spreads would keep only the last).
+        tenant: {
+          ...(query.product !== undefined && { product: query.product }),
+          ...(query.customerId !== undefined && { customerId: query.customerId }),
+          ...(query.runsOn !== undefined && {
+            deploymentType: query.runsOn === 'OWN_SERVER' ? 'ON_PREMISES' : 'SAAS',
+          }),
+        },
         ...(query.expiringBefore !== undefined && {
           status: { notIn: ['CANCELLED'] },
           OR: [
@@ -98,8 +130,14 @@ export class SubscriptionsService {
         }),
       },
       include: {
-        tenant: { include: { customer: true } },
+        tenant: { include: { customer: true, installations: { where: { status: 'ACTIVE' } } } },
         planVersion: { include: { plan: true } },
+        licences: {
+          where: { revokedAt: null },
+          orderBy: { issuedAt: 'desc' },
+          take: 1,
+          select: { id: true, expiresAt: true, issuedAt: true },
+        },
       },
       orderBy: [{ expiresAt: 'asc' }, { createdAt: 'desc' }],
       skip: query.offset,
@@ -133,6 +171,7 @@ export class SubscriptionsService {
     const now = this.clock.now();
     return {
       ...subscription,
+      payment: paymentStateOf(subscription, now),
       effectiveStatus: effectiveStatus(termOf(subscription), now),
       allowedEvents: allowedEvents(effectiveStatus(termOf(subscription), now)),
       entitlements: snapshotOf(subscription, subscription.tenant.customerId, now),
@@ -166,7 +205,11 @@ export class SubscriptionsService {
       if (version.trialDays <= 0) throw invalid('This plan version offers no trial.');
       trialEndsAt = new Date(startsAt.getTime() + version.trialDays * DAY);
     } else {
-      expiresAt = input.expiresAt ?? addPeriod(startsAt, version);
+      expiresAt =
+        input.expiresAt ??
+        (input.contractMonths === undefined
+          ? addPeriod(startsAt, version)
+          : addMonths(startsAt, input.contractMonths));
       if (expiresAt === null)
         throw invalid('This plan version has no billing period; state the term end.');
       if (expiresAt <= startsAt) throw invalid('The term must end after it starts.');
@@ -185,6 +228,9 @@ export class SubscriptionsService {
           expiresAt,
           graceUntil:
             expiresAt === null ? null : new Date(expiresAt.getTime() + version.graceDays * DAY),
+          paymentSchedule: input.paymentSchedule ?? null,
+          // The first month is due when paying starts: at the end of a trial, or today.
+          paidUntil: input.paymentSchedule === 'MONTHLY' ? (trialEndsAt ?? startsAt) : null,
           createdBy: actorOf(principal),
         },
       });
@@ -221,6 +267,7 @@ export class SubscriptionsService {
           status: input.start,
           planVersionId: version.id,
           expiresAt: expiresAt?.toISOString() ?? null,
+          paymentSchedule: input.paymentSchedule ?? null,
         },
       },
       requestId,
@@ -260,13 +307,25 @@ export class SubscriptionsService {
         // shortens what was paid for.
         const base =
           current.expiresAt !== null && current.expiresAt > now ? current.expiresAt : now;
-        const expiresAt = request.expiresAt ?? addPeriod(base, current.planVersion);
+        const expiresAt =
+          request.expiresAt ??
+          (request.months === undefined
+            ? addPeriod(base, current.planVersion)
+            : addMonths(base, request.months));
         if (expiresAt === null)
           throw invalid('This plan version has no billing period; state the term end.');
         if (expiresAt <= now) throw invalid('The new term must end in the future.');
         data.expiresAt = expiresAt;
         data.graceUntil = new Date(expiresAt.getTime() + current.planVersion.graceDays * DAY);
         data.trialEndsAt = null;
+        // A trial made paid: its first month is due now, not at the old trial end.
+        if (
+          request.event === LifecycleEvent.ACTIVATE &&
+          current.paymentSchedule === 'MONTHLY' &&
+          (current.paidUntil === null || current.paidUntil > now)
+        ) {
+          data.paidUntil = now;
+        }
       } else if (request.event === LifecycleEvent.ENTER_GRACE) {
         data.graceUntil =
           current.graceUntil ?? new Date(now.getTime() + current.planVersion.graceDays * DAY);
@@ -383,6 +442,153 @@ export class SubscriptionsService {
           product: current.tenant.product,
           subscriptionId: id,
           payload: { features: request.features, limits: request.limits, reason: request.reason },
+        },
+        requestId,
+      );
+      return id;
+    });
+  }
+
+  /**
+   * "Payment received": an operator records that a monthly payment arrived. Control is not
+   * connected to a payment portal, so this is the only way it learns of one. `paid_until` moves on
+   * by the months paid for; with `resume`, a subscription paused for not paying is reactivated in
+   * the same step. Nothing is paused automatically: that stays the operator's decision.
+   */
+  recordPayment(principal: Principal, id: string, request: PaymentRequest, requestId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await this.current(tx, id, request.expectedVersion);
+      if (current.paymentSchedule !== 'MONTHLY') {
+        throw conflict(
+          'NOT_PAID_MONTHLY',
+          'Only a subscription paid every month records payments one by one.',
+        );
+      }
+      const now = this.clock.now();
+      const from = effectiveStatus(termOf(current), now);
+      if (from === SubscriptionStatus.CANCELLED || from === SubscriptionStatus.EXPIRED) {
+        throw conflict(
+          'INVALID_TRANSITION',
+          `A ${from} subscription takes no payments. Renew it or start a new one.`,
+          { from },
+        );
+      }
+      const base = current.paidUntil ?? current.trialEndsAt ?? current.startsAt;
+      const paidUntil = addMonths(base, request.months);
+      const data: Prisma.SubscriptionUpdateManyMutationInput = {
+        paidUntil,
+        version: { increment: 1 },
+      };
+      let to: SubscriptionStatus = from;
+      if (request.resume && from === SubscriptionStatus.SUSPENDED) {
+        const result = transition(
+          from,
+          LifecycleEvent.REACTIVATE,
+          current.suspendedFrom as SubscriptionStatus | null,
+        );
+        if (!result.ok) {
+          throw conflict('INVALID_TRANSITION', 'This paused subscription cannot be resumed.', {
+            from,
+          });
+        }
+        to = result.to;
+        data.status = result.to;
+        data.suspendedFrom = result.suspendedFrom;
+      }
+      await this.apply(tx, current, data);
+      const reason =
+        request.reason ??
+        `${request.months} month(s) paid, to ${paidUntil.toISOString().slice(0, 10)}`;
+      await tx.subscriptionEvent.create({
+        data: {
+          subscriptionId: id,
+          event: 'PAYMENT',
+          fromStatus: from,
+          toStatus: from,
+          fromPlanVersionId: current.planVersionId,
+          toPlanVersionId: current.planVersionId,
+          reason,
+          actor: actorOf(principal),
+        },
+      });
+      if (to !== from) {
+        await tx.subscriptionEvent.create({
+          data: {
+            subscriptionId: id,
+            event: LifecycleEvent.REACTIVATE,
+            fromStatus: from,
+            toStatus: to,
+            fromPlanVersionId: current.planVersionId,
+            toPlanVersionId: current.planVersionId,
+            reason: 'Payment received',
+            actor: actorOf(principal),
+          },
+        });
+      }
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.PAYMENT_RECORDED,
+          customerId: current.tenant.customerId,
+          tenantLinkId: current.tenantLinkId,
+          product: current.tenant.product,
+          subscriptionId: id,
+          payload: {
+            months: request.months,
+            from: current.paidUntil?.toISOString() ?? null,
+            paidUntil: paidUntil.toISOString(),
+            resumed: to !== from,
+          },
+        },
+        requestId,
+      );
+      return id;
+    });
+  }
+
+  /** Change how the customer pays. Switching to monthly starts from what is already paid. */
+  setPaymentSchedule(
+    principal: Principal,
+    id: string,
+    request: {
+      expectedVersion: number;
+      schedule: PaymentSchedule | null;
+      paidUntil?: Date | undefined;
+    },
+    requestId?: string,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const current = await this.current(tx, id, request.expectedVersion);
+      if (current.status === SubscriptionStatus.CANCELLED) {
+        throw conflict('INVALID_TRANSITION', 'A cancelled subscription has no payments.');
+      }
+      if (request.schedule !== 'MONTHLY' && request.paidUntil !== undefined) {
+        throw invalid('Paid until applies to monthly payments only.', { field: 'paidUntil' });
+      }
+      const paidUntil =
+        request.schedule === 'MONTHLY'
+          ? (request.paidUntil ?? current.paidUntil ?? current.trialEndsAt ?? this.clock.now())
+          : null;
+      await this.apply(tx, current, {
+        paymentSchedule: request.schedule,
+        paidUntil,
+        version: { increment: 1 },
+      });
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.PAYMENT_SCHEDULE_SET,
+          customerId: current.tenant.customerId,
+          tenantLinkId: current.tenantLinkId,
+          product: current.tenant.product,
+          subscriptionId: id,
+          payload: {
+            from: current.paymentSchedule,
+            to: request.schedule,
+            paidUntil: paidUntil?.toISOString() ?? null,
+          },
         },
         requestId,
       );
@@ -513,5 +719,23 @@ export function termOf(subscription: {
     trialEndsAt: subscription.trialEndsAt?.toISOString() ?? null,
     expiresAt: subscription.expiresAt?.toISOString() ?? null,
     graceUntil: subscription.graceUntil?.toISOString() ?? null,
+  };
+}
+
+/**
+ * Whether a monthly subscription's payments are up to date. `daysLate` counts whole days since the
+ * paid month ended; 0 or `null` when nothing is due.
+ */
+export function paymentStateOf(
+  subscription: { paymentSchedule: string | null; paidUntil: Date | null },
+  now: Date,
+): { schedule: string | null; paidUntil: string | null; late: boolean; daysLate: number } {
+  const paidUntil = subscription.paidUntil;
+  const late = subscription.paymentSchedule === 'MONTHLY' && paidUntil !== null && paidUntil < now;
+  return {
+    schedule: subscription.paymentSchedule,
+    paidUntil: paidUntil?.toISOString() ?? null,
+    late,
+    daysLate: late ? Math.floor((now.getTime() - paidUntil.getTime()) / DAY) : 0,
   };
 }

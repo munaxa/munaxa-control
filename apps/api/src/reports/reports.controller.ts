@@ -44,6 +44,13 @@ export class ReportsController {
     return this.reports.expiring(query.days);
   }
 
+  /** The Home page's "Needs you" list. */
+  @Get('reports/needs-you')
+  @RequirePermission(ControlPermission.SUBSCRIPTIONS_READ)
+  needsYou() {
+    return this.reports.needsYou();
+  }
+
   @Get('reports/overdue')
   @RequirePermission(ControlPermission.SUBSCRIPTIONS_READ)
   overdue() {

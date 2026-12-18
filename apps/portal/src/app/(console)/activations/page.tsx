@@ -16,13 +16,13 @@ import { ActionForm } from '@/components/action-form';
 
 import { activate } from '../../actions';
 
-export const metadata = { title: 'Activations' };
+export const metadata = { title: 'Activation code' };
 
 export default function ActivationsPage(): ReactNode {
   return (
     <Page width="content">
       <PageHeader
-        title="Activations"
+        title="Activation code"
         description="Only for customers who run an app on their own server: paste the activation code their server shows to give it a licence file."
       />
       <Card>

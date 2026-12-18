@@ -162,6 +162,8 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY --from=build --chown=node:node /build/apps/portal/.next/standalone ./
 COPY --from=build --chown=node:node /build/apps/portal/.next/static ./apps/portal/.next/static
+# The Munaxa logos, copied from @munaxa/platform by the portal's `prebuild` (sync:brand).
+COPY --from=build --chown=node:node /build/apps/portal/public ./apps/portal/public
 # No package manager or Node tooling at run time. The service never runs npm, npx, corepack, yarn
 # or pnpm, and the CI image scan of 20 Nov 2026 found HIGH advisories in exactly those: npm's
 # bundled brace-expansion 2.0.2, ip-address 10.1.0, pacote and picomatch 4.0.3, and pnpm 10.33.0.

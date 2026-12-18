@@ -402,3 +402,143 @@ export const activate = action(async (data, key) => {
     message: `Licence ${issued.id} issued for installation ${issued.installationRef}, valid to ${issued.expiresAt.slice(0, 10)}. Download it from the subscription.`,
   };
 });
+
+// --- The 17 Dec 2026 redesign: one-click actions on Home and the customer page --------------------
+
+/** The page to show again after a one-click action: only a path of this portal. */
+const backTo = (data: FormData): string => {
+  const back = formString(data, 'back') ?? '/';
+  return back.startsWith('/') && !back.startsWith('//') && !back.includes('\\') ? back : '/';
+};
+
+const months = (data: FormData, fallback: number): number => {
+  const value = optionalNumber(data, 'months') ?? fallback;
+  if (value < 1 || value > 60) throw new FormInputError('Choose a length of 1 to 60 months.');
+  return value;
+};
+
+/**
+ * "Payment received": a monthly payment the operator took, recorded by hand. Control has no payment
+ * portal and moves no money. A paused app is resumed with it unless the form says otherwise.
+ */
+export const recordPayment = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  const paid = await apiSend<{ payment: { paidUntil: string | null } }>(
+    'POST',
+    `/admin/subscriptions/${id}/payments`,
+    {
+      expectedVersion: Number(required(data, 'version')),
+      months: months(data, 1),
+      resume: data.get('resume') !== 'no',
+    },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return {
+    message: `Payment recorded. Paid until ${paid.payment.paidUntil?.slice(0, 10) ?? 'now'}.`,
+  };
+});
+
+/**
+ * Pause: the customer can still sign in and read everything but cannot change anything, and
+ * nothing is deleted (SUSPENDED). Only ever done by the operator; nothing pauses by itself.
+ */
+export const pauseSubscription = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  await apiSend(
+    'POST',
+    `/admin/subscriptions/${id}/transitions`,
+    {
+      event: 'SUSPEND',
+      expectedVersion: Number(required(data, 'version')),
+      reason: formString(data, 'reason') ?? 'Paused: payment not received.',
+    },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Paused. The customer can read but not change anything until you resume.' };
+});
+
+/** Resume a paused app without recording a payment (for example, paused by mistake). */
+export const resumeSubscription = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  await apiSend(
+    'POST',
+    `/admin/subscriptions/${id}/transitions`,
+    {
+      event: 'REACTIVATE',
+      expectedVersion: Number(required(data, 'version')),
+      ...(formString(data, 'reason') !== undefined && { reason: formString(data, 'reason') }),
+    },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Resumed.' };
+});
+
+/**
+ * "Make it paid" (a trial becomes a paid term) and "Renew" (a new term from the end of the current
+ * one, so renewing early loses nothing). On the customer's own server the licence is renewed with
+ * it, for the same server, so the new setup file is ready to download.
+ */
+export const extendTerm = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  const event = required(data, 'event');
+  if (event !== 'ACTIVATE' && event !== 'RENEW') throw new FormInputError('Unknown action.');
+  const term = await apiSend<{ expiresAt: string | null; version: number }>(
+    'POST',
+    `/admin/subscriptions/${id}/transitions`,
+    { event, expectedVersion: Number(required(data, 'version')), months: months(data, 12) },
+    key,
+  );
+  const installationRef = formString(data, 'installationRef');
+  if (installationRef !== undefined) {
+    await apiSend(
+      'POST',
+      `/admin/subscriptions/${id}/licences`,
+      { installationRef },
+      key === undefined ? undefined : `${key}-licence`,
+    );
+  }
+  revalidatePath(backTo(data));
+  const until = term.expiresAt?.slice(0, 10) ?? '';
+  return {
+    message:
+      installationRef === undefined
+        ? `Done. Paid until ${until}.`
+        : `Done. Licence renewed to ${until}: download the new setup file and send it to their IT team.`,
+  };
+});
+
+/** A new app that could not be made: ask its product to try again. */
+export const retryOnboarding = action(async (data, key) => {
+  await apiSend('POST', `/admin/onboardings/${required(data, 'onboardingId')}/retry`, {}, key);
+  revalidatePath(backTo(data));
+  return { message: 'Asked for again.' };
+});
+
+/**
+ * The last step of the five-step New customer: the request the steps built, sent as it is. The
+ * API checks every field again and makes all of it, or nothing, in one transaction.
+ */
+export const createCustomer = action(async (data, key) => {
+  let body: unknown;
+  try {
+    body = JSON.parse(required(data, 'payload'));
+  } catch (error) {
+    if (error instanceof FormInputError) throw error;
+    throw new FormInputError('The form could not be read. Reload the page and try again.');
+  }
+  const result = await apiSend<{
+    customerId: string;
+    onboardings: unknown[];
+    ownServer: unknown[];
+  }>('POST', '/admin/customers/setup', body, key);
+  const done =
+    result.ownServer.length > 0
+      ? 'ready-own-server'
+      : result.onboardings.length > 0
+        ? 'ready-cloud'
+        : 'ready';
+  redirect(`/customers/${result.customerId}?done=${done}`);
+});

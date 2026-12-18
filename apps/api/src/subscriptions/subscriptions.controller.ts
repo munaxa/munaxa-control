@@ -17,9 +17,14 @@ const listQuery = pageSchema.extend({
     .optional(),
   customerId: z.string().uuid().optional(),
   expiringBefore: isoDate.optional(),
+  /** `OWN_SERVER`: only apps on the customer's own server (licence files); `CLOUD`: the rest. */
+  runsOn: z.enum(['CLOUD', 'OWN_SERVER']).optional(),
 });
 
+const paymentSchedule = z.enum(['MONTHLY', 'UPFRONT']);
+
 const createBody = z.object({
+  paymentSchedule: paymentSchedule.optional(),
   tenantLinkId: z.string().uuid(),
   planVersionId: z.string().uuid(),
   start: z.enum(['TRIAL', 'ACTIVE']),
@@ -32,7 +37,22 @@ const transitionBody = z.object({
   event: z.nativeEnum(LifecycleEvent),
   expectedVersion,
   expiresAt: isoDate.optional(),
+  /** For `ACTIVATE` and `RENEW`: a new term of this many months instead of a date. */
+  months: z.number().int().min(1).max(60).optional(),
   reason: reasonSchema.optional(),
+});
+
+const paymentBody = z.object({
+  expectedVersion,
+  months: z.number().int().min(1).max(12).default(1),
+  resume: z.boolean().default(true),
+  reason: reasonSchema.optional(),
+});
+
+const scheduleBody = z.object({
+  expectedVersion,
+  schedule: paymentSchedule.nullable(),
+  paidUntil: isoDate.optional(),
 });
 
 const planChangeBody = z.object({
@@ -86,6 +106,37 @@ export class SubscriptionsController {
   ) {
     return this.subscriptions.get(
       await this.subscriptions.transition(operator, id, body, requestId),
+    );
+  }
+
+  /**
+   * "Payment received": a monthly payment the operator took, recorded by hand (Control has no
+   * payment portal). Resumes a paused subscription unless `resume` is false.
+   */
+  @Post(':id/payments')
+  @RequirePermission(ControlPermission.SUBSCRIPTIONS_WRITE)
+  async payment(
+    @CurrentOperator() operator: OperatorPrincipal,
+    @Param('id', new ZodPipe(uuidParam)) id: string,
+    @Body(new ZodPipe(paymentBody)) body: z.infer<typeof paymentBody>,
+    @RequestId() requestId?: string,
+  ) {
+    return this.subscriptions.get(
+      await this.subscriptions.recordPayment(operator, id, body, requestId),
+    );
+  }
+
+  /** How the customer pays: every month, up front, or not recorded. */
+  @Put(':id/payment-schedule')
+  @RequirePermission(ControlPermission.SUBSCRIPTIONS_WRITE)
+  async paymentSchedule(
+    @CurrentOperator() operator: OperatorPrincipal,
+    @Param('id', new ZodPipe(uuidParam)) id: string,
+    @Body(new ZodPipe(scheduleBody)) body: z.infer<typeof scheduleBody>,
+    @RequestId() requestId?: string,
+  ) {
+    return this.subscriptions.get(
+      await this.subscriptions.setPaymentSchedule(operator, id, body, requestId),
     );
   }
 

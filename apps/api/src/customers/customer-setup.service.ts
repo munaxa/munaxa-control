@@ -3,16 +3,29 @@ import { Prisma } from '@prisma/client';
 
 import type { OperatorPrincipal } from '../auth/principal';
 import { conflict, invalid, notFound } from '../core/errors';
+import { newTimeOrderedId } from '../core/ids';
 import { PrismaService, type Transaction } from '../core/prisma.service';
 import type { Product } from '../core/products';
+import { LicensingService } from '../licensing/licensing.service';
 import { OnboardingService } from '../onboarding/onboarding.service';
-import { SubscriptionsService } from '../subscriptions/subscriptions.service';
+import { SubscriptionsService, type PaymentSchedule } from '../subscriptions/subscriptions.service';
 import { CustomersService, type CustomerInput } from './customers.service';
 
 /** Which plan to start, and how. Optional: an app can be added now and sold later. */
 export interface SetupPlan {
   readonly planVersionId: string;
   readonly start: 'TRIAL' | 'ACTIVE';
+  /** How the customer pays, once paying. Recorded only; Control takes no payments. */
+  readonly paymentSchedule?: PaymentSchedule | undefined;
+  /** How long the paid term (or own-server licence) runs, in months, when it starts paid. */
+  readonly contractMonths?: number | undefined;
+}
+
+/** The customer's administrator, invited by email to the customer's Munaxa organisation. */
+export interface SetupAdministrator {
+  readonly email: string;
+  readonly firstName?: string | undefined;
+  readonly lastName?: string | undefined;
 }
 
 /**
@@ -30,6 +43,31 @@ export type SetupApp =
       readonly plan?: SetupPlan | undefined;
     }
   | {
+      /**
+       * Docs or Work in the Munaxa cloud, made for the customer: its deployment creates the
+       * organisation (or joins the one this setup makes for another app) and invites the
+       * administrator, as School does. No first sign-in is needed.
+       */
+      readonly product: 'docs' | 'work';
+      readonly kind: 'NEW_CLOUD';
+      readonly deploymentId?: string | undefined;
+      readonly organisation: string;
+      readonly displayName?: string | undefined;
+      readonly administrator: SetupAdministrator;
+      readonly plan?: SetupPlan | undefined;
+    }
+  | {
+      /**
+       * Any app on the customer's own server: the tenant (with an identifier Control chooses), the
+       * subscription, the server's installation and a licence bound to it, all at once. The
+       * operator then downloads one setup file for the customer's IT team.
+       */
+      readonly product: Product;
+      readonly kind: 'OWN_SERVER';
+      readonly displayName?: string | undefined;
+      readonly plan: SetupPlan;
+    }
+  | {
       readonly product: 'school';
       /** Optional when there is exactly one School deployment: that one serves it. */
       readonly deploymentId?: string | undefined;
@@ -37,13 +75,14 @@ export type SetupApp =
       readonly name: string;
       readonly organisation?: string | undefined;
       readonly existingOrganisation?: boolean | undefined;
-      readonly administrator: {
-        readonly email: string;
-        readonly firstName?: string | undefined;
-        readonly lastName?: string | undefined;
-      };
+      readonly administrator: SetupAdministrator;
       readonly plan?: SetupPlan | undefined;
     };
+
+const isOwnServer = (app: SetupApp): app is Extract<SetupApp, { kind: 'OWN_SERVER' }> =>
+  'kind' in app && app.kind === 'OWN_SERVER';
+const isNewCloud = (app: SetupApp): app is Extract<SetupApp, { kind: 'NEW_CLOUD' }> =>
+  'kind' in app && app.kind === 'NEW_CLOUD';
 
 export interface SetupResult {
   readonly customerId: string;
@@ -53,8 +92,16 @@ export interface SetupResult {
     readonly tenantLinkId: string;
     readonly subscriptionId: string | null;
   }[];
-  /** School, asked for now; the School deployment makes it within a minute. */
+  /** Cloud apps asked for now (School, and Docs or Work made for the customer). */
   readonly onboardings: readonly { readonly product: Product; readonly onboardingId: string }[];
+  /** Apps on the customer's own server, each with the licence its setup file carries. */
+  readonly ownServer: readonly {
+    readonly product: Product;
+    readonly tenantLinkId: string;
+    readonly subscriptionId: string;
+    readonly installationRef: string;
+    readonly licenceId: string;
+  }[];
 }
 
 /**
@@ -73,6 +120,7 @@ export class CustomerSetupService {
     @Inject(CustomersService) private readonly customers: CustomersService,
     @Inject(SubscriptionsService) private readonly subscriptions: SubscriptionsService,
     @Inject(OnboardingService) private readonly onboarding: OnboardingService,
+    @Inject(LicensingService) private readonly licensing: LicensingService,
   ) {}
 
   /** A new customer with its apps. */
@@ -116,33 +164,63 @@ export class CustomerSetupService {
       customerId;
     const tenants: { product: Product; tenantLinkId: string; subscriptionId: string | null }[] = [];
     const onboardings: { product: Product; onboardingId: string }[] = [];
-    // Docs and Work first: a school joining the customer's organisation needs one of them linked.
-    const ordered = [...apps].sort(
-      (a, b) => Number(a.product === 'school') - Number(b.product === 'school'),
-    );
+    const ownServer: {
+      product: Product;
+      tenantLinkId: string;
+      subscriptionId: string;
+      installationRef: string;
+      licenceId: string;
+    }[] = [];
+    // Docs and Work first (by sighting, then made new), then School: a school joining the
+    // customer's organisation needs a Docs or Work tenant linked, or asked for in this call.
+    const rank = (a: SetupApp) =>
+      isOwnServer(a) ? 0 : a.product === 'school' ? 3 : isNewCloud(a) ? 2 : 1;
+    const ordered = [...apps].sort((a, b) => rank(a) - rank(b));
+    // The first cloud app asked for here makes the customer's organisation; the others join it and
+    // wait for it (Identity ADR-0011: one organisation per customer).
+    let primary: { onboardingId: string; organisation: string } | null = null;
     for (const app of ordered) {
-      if (app.product === 'school') {
-        if (app.existingOrganisation === true) {
-          await this.checkOwnOrganisation(tx, customerId, app.organisation);
+      if (isOwnServer(app)) {
+        ownServer.push(await this.ownServerIn(tx, principal, customerId, app, requestId));
+        continue;
+      }
+      if (isNewCloud(app) || app.product === 'school') {
+        const asked = app.organisation;
+        // A second cloud app made here joins the first one's organisation, once that one is made.
+        const joins = primary;
+        if (joins !== null && asked !== undefined && asked !== joins.organisation) {
+          throw invalid(
+            `Every cloud app of one customer uses one organisation: ${joins.organisation}.`,
+            { field: 'organisation' },
+          );
         }
-        const deploymentId = app.deploymentId ?? (await this.onlySchoolDeployment(tx));
+        const school = app.product === 'school' ? app : null;
+        if (joins === null && school?.existingOrganisation === true) {
+          await this.checkOwnOrganisation(tx, customerId, school.organisation);
+        }
+        const deploymentId = app.deploymentId ?? (await this.onlyDeployment(tx, app.product));
         const row = await this.onboarding.requestIn(
           tx,
           principal,
           {
-            product: 'school',
+            product: app.product,
             deploymentId,
             customerId,
-            slug: app.slug,
-            name: app.name,
-            organisation: app.organisation,
-            existingOrganisation: app.existingOrganisation,
+            slug: school !== null ? school.slug : asked!,
+            name:
+              school !== null
+                ? school.name
+                : (('displayName' in app ? app.displayName : undefined) ?? (await customerName())),
+            organisation: joins !== null ? joins.organisation : asked,
+            existingOrganisation: joins !== null || school?.existingOrganisation === true,
+            ...(joins !== null && { after: joins.onboardingId }),
             administrator: app.administrator,
             plan: app.plan,
           },
           requestId,
         );
-        onboardings.push({ product: 'school', onboardingId: row.id });
+        if (primary === null) primary = { onboardingId: row.id, organisation: row.organisation };
+        onboardings.push({ product: app.product, onboardingId: row.id });
         continue;
       }
       // The sighting, read in this transaction: what the product's own credential reported.
@@ -187,12 +265,74 @@ export class CustomerSetupService {
                 tenantLinkId: tenant.id,
                 planVersionId: app.plan.planVersionId,
                 start: app.plan.start,
+                paymentSchedule: app.plan.paymentSchedule,
+                contractMonths: app.plan.contractMonths,
               },
               requestId,
             );
       tenants.push({ product: app.product, tenantLinkId: tenant.id, subscriptionId });
     }
-    return { customerId, tenants, onboardings };
+    return { customerId, tenants, onboardings, ownServer };
+  }
+
+  /**
+   * An app on the customer's own server, ready to hand over: the tenant (named here, a UUIDv7 the
+   * server is set up with), its subscription, the server's installation and a licence bound to it.
+   * Each step is the same call the separate pages make, with the same checks and audit entries.
+   */
+  private async ownServerIn(
+    tx: Transaction,
+    principal: OperatorPrincipal,
+    customerId: string,
+    app: Extract<SetupApp, { kind: 'OWN_SERVER' }>,
+    requestId?: string,
+  ) {
+    const customer = await tx.customer.findUnique({
+      where: { id: customerId },
+      select: { name: true },
+    });
+    const label = { docs: 'Docs', work: 'Work', school: 'School' }[app.product];
+    const tenant = await this.customers.linkTenantIn(
+      tx,
+      principal,
+      customerId,
+      {
+        product: app.product,
+        tenantRef: newTimeOrderedId(),
+        deploymentType: 'ON_PREMISES',
+        displayName: app.displayName ?? `${customer?.name ?? customerId} ${label}`.slice(0, 200),
+      },
+      requestId,
+    );
+    const subscriptionId = await this.subscriptions.createIn(
+      tx,
+      principal,
+      {
+        tenantLinkId: tenant.id,
+        planVersionId: app.plan.planVersionId,
+        start: app.plan.start,
+        paymentSchedule: app.plan.paymentSchedule,
+        contractMonths: app.plan.contractMonths,
+      },
+      requestId,
+    );
+    // The server's identifier, chosen here and written into the setup file: nothing to type.
+    const installationRef = `${app.product}-${newTimeOrderedId()}`;
+    await this.licensing.registerIn(tx, principal, tenant, installationRef, requestId);
+    const licence = await this.licensing.issueIn(
+      tx,
+      principal,
+      subscriptionId,
+      { installationRef },
+      requestId,
+    );
+    return {
+      product: app.product,
+      tenantLinkId: tenant.id,
+      subscriptionId,
+      installationRef,
+      licenceId: licence.id,
+    };
   }
 
   /**
@@ -246,22 +386,26 @@ export class CustomerSetupService {
       WHERE l.product IN ('docs', 'work') AND s.label IS NOT NULL`;
   }
 
-  /** The School deployment, when there is exactly one; otherwise the operator chooses. */
-  private async onlySchoolDeployment(tx: Transaction): Promise<string> {
+  /** The product's cloud deployment, when there is exactly one; otherwise the operator chooses. */
+  private async onlyDeployment(tx: Transaction, product: Product): Promise<string> {
+    const label = { docs: 'Docs', work: 'Work', school: 'School' }[product];
     const deployments = await tx.productDeployment.findMany({
-      where: { product: 'school' },
+      where: { product },
       select: { id: true },
       take: 2,
     });
     if (deployments.length === 0) {
-      throw invalid('There is no School deployment yet, so no school can be made.', {
+      throw invalid(`There is no ${label} cloud deployment yet, so nothing can be made there.`, {
         field: 'deploymentId',
       });
     }
     if (deployments.length > 1) {
-      throw invalid('There is more than one School deployment: choose the one for this school.', {
-        field: 'deploymentId',
-      });
+      throw invalid(
+        `There is more than one ${label} deployment: choose the one for this customer.`,
+        {
+          field: 'deploymentId',
+        },
+      );
     }
     return deployments[0]!.id;
   }
@@ -286,5 +430,17 @@ function checkApps(apps: readonly SetupApp[]): void {
   const products = apps.map((a) => a.product);
   if (new Set(products).size !== products.length) {
     throw invalid('Each app once: one Docs, one Work and one School at most.');
+  }
+  // One organisation per customer: every cloud app made here names the same one.
+  const organisations = new Set(
+    apps
+      .filter((a) => isNewCloud(a) || (a.product === 'school' && !isOwnServer(a)))
+      .map((a) => ('organisation' in a ? a.organisation : undefined))
+      .filter((o): o is string => o !== undefined),
+  );
+  if (organisations.size > 1) {
+    throw invalid('Every cloud app of one customer uses one organisation.', {
+      field: 'organisation',
+    });
   }
 }

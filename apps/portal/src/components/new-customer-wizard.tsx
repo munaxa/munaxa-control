@@ -4,18 +4,21 @@ import { type ReactNode, startTransition, useActionState, useState } from 'react
 
 import { Alert, Button, Card, CardContent, Field, Input, Select } from '@munaxa/ui';
 
-import { createCustomer } from '@/app/actions';
+import { addAppsGuided, createCustomer } from '@/app/actions';
 import { APP_SUMMARY, suggestSlug } from '@/lib/customer-setup';
 import { productName } from '@/lib/format';
 import {
+  type AddTo,
+  addBody,
+  addState,
   APP_LABEL,
   type AppChoice,
   cloudApps,
   initialState,
   type PlanCard,
-  STEPS,
   setupBody,
   stepProblem,
+  stepsFor,
   suggestOrganisation,
   ticked,
   WIZARD_APPS,
@@ -35,16 +38,25 @@ export function NewCustomerWizard({
   cards,
   cloud,
   countries,
+  add,
 }: {
   cards: readonly PlanCard[];
   /** Whether each app has a Munaxa cloud server set up in Control (App servers). */
   cloud: Readonly<Record<WizardApp, boolean>>;
   countries: readonly { code: string; name: string }[];
+  /** Add an app (20 Dec 2026): the same steps for a customer who already exists. */
+  add?: AddTo;
 }): ReactNode {
-  const [step, setStep] = useState(0);
-  const [state, setState] = useState<WizardState>(initialState);
+  const first = add === undefined ? 0 : 1;
+  const [step, setStep] = useState(first);
+  const [state, setState] = useState<WizardState>(() =>
+    add === undefined ? initialState() : addState(add),
+  );
   const [shown, setShown] = useState<string | null>(null);
-  const [result, submit, pending] = useActionState(createCustomer, {});
+  const [result, submit, pending] = useActionState(
+    add === undefined ? createCustomer : addAppsGuided,
+    {},
+  );
   const [key] = useState(() => crypto.randomUUID());
 
   const setApp = (app: WizardApp, change: Partial<AppChoice>) =>
@@ -93,13 +105,17 @@ export function NewCustomerWizard({
 
   return (
     <div className="flex flex-col gap-6">
-      <Stepper step={step} />
+      <Stepper step={step} adding={add !== undefined} />
       <Card>
         <CardContent className="flex flex-col gap-5 pt-6">
           {step === 0 && <CustomerStep state={state} setState={setState} countries={countries} />}
-          {step === 1 && <AppsStep state={state} setApp={setApp} cloud={cloud} />}
+          {step === 1 && (
+            <AppsStep state={state} setApp={setApp} cloud={cloud} held={add?.held ?? []} />
+          )}
           {step === 2 && <PlansStep state={state} setApp={setApp} cards={cards} />}
-          {step === 3 && <AdminStep state={state} setState={setState} />}
+          {step === 3 && (
+            <AdminStep state={state} setState={setState} joins={add?.organisation ?? null} />
+          )}
           {step === 4 && <CheckStep state={state} cards={cards} />}
           {shown !== null && (
             <Alert tone="warning" live="alert">
@@ -114,10 +130,14 @@ export function NewCustomerWizard({
         </CardContent>
       </Card>
       <div className="flex justify-between">
-        {step > 0 ? (
+        {step > first ? (
           <Button variant="outline" onClick={back} disabled={pending}>
             ← Back
           </Button>
+        ) : add !== undefined ? (
+          <a href={`/customers/${add.customerId}`} className="text-sm underline underline-offset-4">
+            Cancel
+          </a>
         ) : (
           <span />
         )}
@@ -129,11 +149,21 @@ export function NewCustomerWizard({
             onClick={() => {
               const data = new FormData();
               data.set('idempotencyKey', key);
-              data.set('payload', JSON.stringify(setupBody(state)));
+              data.set(
+                'payload',
+                JSON.stringify(add === undefined ? setupBody(state) : addBody(state, add)),
+              );
+              if (add !== undefined) data.set('customerId', add.customerId);
               startTransition(() => submit(data));
             }}
           >
-            {pending ? 'Creating…' : 'Create customer'}
+            {add !== undefined
+              ? pending
+                ? 'Adding…'
+                : 'Add'
+              : pending
+                ? 'Creating…'
+                : 'Create customer'}
           </Button>
         )}
       </div>
@@ -141,10 +171,11 @@ export function NewCustomerWizard({
   );
 }
 
-function Stepper({ step }: { step: number }): ReactNode {
+function Stepper({ step, adding }: { step: number; adding: boolean }): ReactNode {
+  const steps = stepsFor(adding);
   return (
     <ol className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-border bg-card px-5 py-4">
-      {STEPS.map((label, i) => (
+      {steps.map(({ index: i, label }, n) => (
         <li
           key={label}
           className="wizard-step flex items-center gap-2 text-sm"
@@ -152,10 +183,10 @@ function Stepper({ step }: { step: number }): ReactNode {
           {...(i === step && { 'aria-current': 'step' as const })}
         >
           <span className="wizard-dot inline-flex size-7 items-center justify-center rounded-full border border-border text-xs font-semibold text-muted-foreground">
-            {i < step ? '✓' : i + 1}
+            {i < step ? '✓' : n + 1}
           </span>
           <span className={i === step ? 'font-semibold' : 'text-muted-foreground'}>{label}</span>
-          {i < STEPS.length - 1 && (
+          {n < steps.length - 1 && (
             <span
               aria-hidden
               className={`hidden h-px w-10 sm:block ${i < step ? 'bg-green-700' : 'bg-border'}`}
@@ -240,10 +271,13 @@ function AppsStep({
   state,
   setApp,
   cloud,
+  held,
 }: {
   state: WizardState;
   setApp: (app: WizardApp, change: Partial<AppChoice>) => void;
   cloud: Readonly<Record<WizardApp, boolean>>;
+  /** Apps the customer already has (Add an app): shown, not offered. */
+  held: readonly WizardApp[];
 }): ReactNode {
   return (
     <>
@@ -254,6 +288,22 @@ function AppsStep({
       <div className="grid gap-4 md:grid-cols-3">
         {WIZARD_APPS.map((app) => {
           const choice = state.apps[app];
+          if (held.includes(app)) {
+            return (
+              <div
+                key={app}
+                className="flex flex-col gap-3 rounded-2xl border border-border p-4 opacity-60"
+              >
+                <span className="flex items-start gap-3">
+                  <ProductMark product={app} size={44} />
+                  <span className="flex-1">
+                    <span className="block font-semibold">{productName(app)}</span>
+                    <span className="block text-sm text-muted-foreground">Already has it</span>
+                  </span>
+                </span>
+              </div>
+            );
+          }
           return (
             <div
               key={app}
@@ -307,7 +357,7 @@ function AppsStep({
               {!cloud[app] && (
                 <p className="text-xs text-muted-foreground">
                   {app === 'school'
-                    ? 'No Munaxa cloud server for School in App servers yet: their own server only.'
+                    ? 'No Munaxa cloud server for School in Settings yet: their own server only.'
                     : `Munaxa cloud: not ready yet for ${APP_LABEL[app]}. For a customer already using ${APP_LABEL[app]} in the cloud, create the customer, then use Add an app on their page.`}
                 </p>
               )}
@@ -488,7 +538,16 @@ function Segments({
   );
 }
 
-function AdminStep({ state, setState }: { state: WizardState; setState: SetState }): ReactNode {
+function AdminStep({
+  state,
+  setState,
+  joins,
+}: {
+  state: WizardState;
+  setState: SetState;
+  /** Add an app: the customer's organisation, which new cloud apps join. */
+  joins: string | null;
+}): ReactNode {
   const set = (field: keyof WizardState['admin'], value: string) =>
     setState((s) => ({ ...s, admin: { ...s.admin, [field]: value } }));
   const school = state.apps.school.on && state.apps.school.where === 'CLOUD';
@@ -524,20 +583,27 @@ function AdminStep({ state, setState }: { state: WizardState; setState: SetState
           onChange={(e) => set('email', e.currentTarget.value)}
         />
       </Field>
-      <Field
-        label="Organisation key"
-        htmlFor="organisation"
-        hint="Their one Munaxa organisation, shared by all their cloud apps. Lowercase letters, digits and -."
-        required
-      >
-        <Input
-          id="organisation"
-          value={state.admin.organisation}
-          maxLength={64}
-          className="font-mono"
-          onChange={(e) => set('organisation', e.currentTarget.value.toLowerCase())}
-        />
-      </Field>
+      {joins !== null ? (
+        <p className="rounded-lg bg-muted px-4 py-3 text-sm text-muted-foreground">
+          The new app joins their Munaxa organisation <span className="font-mono">{joins}</span>, so
+          their people sign in once.
+        </p>
+      ) : (
+        <Field
+          label="Organisation key"
+          htmlFor="organisation"
+          hint="Their one Munaxa organisation, shared by all their cloud apps. Lowercase letters, digits and -."
+          required
+        >
+          <Input
+            id="organisation"
+            value={state.admin.organisation}
+            maxLength={64}
+            className="font-mono"
+            onChange={(e) => set('organisation', e.currentTarget.value.toLowerCase())}
+          />
+        </Field>
+      )}
       {school && (
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="School name" htmlFor="schoolName" required>
@@ -580,7 +646,7 @@ function CheckStep({
     <>
       <StepTitle
         title="Check and create"
-        hint="Everything below is made together when you press Create customer, or nothing is."
+        hint="Everything below is made together when you press the button below, or nothing is."
       />
       <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Customer</dt>

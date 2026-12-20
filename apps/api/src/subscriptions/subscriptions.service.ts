@@ -33,6 +33,12 @@ export interface CreateSubscription {
   readonly paymentSchedule?: PaymentSchedule | undefined;
   /** A paid term of this many months from the start, instead of one billing period. */
   readonly contractMonths?: number | undefined;
+  /**
+   * The terms were sold before this call, in a request Control approved (a cloud setup that
+   * finishes later): they may have gone off sale since (Save and sell, Stop selling) and are kept.
+   * Never set from a request body.
+   */
+  readonly soldEarlier?: boolean | undefined;
 }
 
 /** How a customer pays. Control records it; it is not connected to any payment portal. */
@@ -196,7 +202,12 @@ export class SubscriptionsService {
     if (tenant === null) throw notFound('The tenant');
     if (tenant.customer.status !== 'ACTIVE')
       throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot be sold a subscription.');
-    const version = await this.sellable(tx, input.planVersionId, tenant.product);
+    const version = await this.sellable(
+      tx,
+      input.planVersionId,
+      tenant.product,
+      input.soldEarlier === true,
+    );
 
     const startsAt = input.startsAt ?? this.clock.now();
     let trialEndsAt: Date | null = null;
@@ -693,7 +704,12 @@ export class SubscriptionsService {
       );
   }
 
-  private async sellable(tx: Transaction, planVersionId: string, product: string) {
+  private async sellable(
+    tx: Transaction,
+    planVersionId: string,
+    product: string,
+    soldEarlier = false,
+  ) {
     const version = await tx.planVersion.findUnique({
       where: { id: planVersionId },
       include: { plan: true },
@@ -702,7 +718,8 @@ export class SubscriptionsService {
     if (version.plan.product !== product) {
       throw invalid(`That plan is for ${version.plan.product}; this tenant is ${product}.`);
     }
-    if (version.state !== 'PUBLISHED')
+    // Terms sold earlier stay what was sold, even off sale now; a draft was never sold.
+    if (version.state !== 'PUBLISHED' && !(soldEarlier && version.state === 'RETIRED'))
       throw conflict('PLAN_VERSION_NOT_PUBLISHED', 'Only a published plan version can be sold.');
     return version;
   }

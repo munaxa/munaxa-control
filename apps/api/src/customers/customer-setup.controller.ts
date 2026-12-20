@@ -46,6 +46,7 @@ const newCloud = (product: 'docs' | 'work') =>
       kind: z.literal('NEW_CLOUD'),
       deploymentId: z.string().uuid().optional(),
       organisation,
+      existingOrganisation: z.boolean().optional(),
       displayName: name(200).optional(),
       administrator,
       plan: plan.optional(),

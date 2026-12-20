@@ -19,18 +19,19 @@ import {
   TD,
   TH,
   THead,
+  Textarea,
   TR,
   buttonVariants,
 } from '@munaxa/ui';
 
 import { ActionForm } from '@/components/action-form';
-import { AppPicker } from '@/components/app-picker';
+import { MoreMenu, type MenuEntry } from '@/components/menu-dialogs';
 import { ProductMark } from '@/components/product-mark';
 import { LengthChoice, QuickAction } from '@/components/quick-action';
 import { PauseButton, PaymentButton } from '@/components/subscription-buttons';
 import { apiGet } from '@/lib/api';
 import { APPS, countries, planChoices } from '@/lib/customer-setup';
-import { formatDate, formatDateTime, formatMoney, productName, statusTone } from '@/lib/format';
+import { formatDateTime, formatMoney, productName, statusWord } from '@/lib/format';
 import { actorName, historySentence } from '@/lib/history';
 import { longDate, shortApp } from '@/lib/home';
 import { accessToken, operatorFrom } from '@/lib/session';
@@ -40,18 +41,24 @@ import type {
   Deployment,
   Onboarding,
   Plan,
-  TenantSighting,
+  SubscriptionDetail,
 } from '@/lib/types';
+import { changeCards, type PlanCard } from '@/lib/wizard';
 
 import {
-  addApps,
+  activateCode,
+  changePlanTo,
   createSubscription,
+  editCustomer,
+  endApp,
   extendTerm,
   linkTenant,
-  registerInstallation,
+  moveServer,
   resumeSubscription,
   retryNewSchool,
   setCustomerStatus,
+  setPaymentSchedule,
+  withdrawLicence,
 } from '../../../actions';
 
 /** What the principal's invitation came to, in words. */
@@ -68,20 +75,27 @@ const INVITATION: Record<string, string> = {
 
 /** What the page says after a guided step sent the operator back here. */
 const DONE: Record<string, string> = {
-  created: 'Customer created. Add the apps they use below.',
-  'apps-added': 'Done. The apps are linked and their subscriptions have started.',
+  created: 'Customer created. Add the apps they use with Add an app.',
+  'apps-added': 'Done. The apps are added and their subscriptions have started.',
   'school-requested':
     'Done. The school is being set up: within a minute or two it appears below with its subscription, and the principal gets an invitation email.',
+  'added-cloud':
+    'Done. The new app is being made in the Munaxa cloud, usually within a minute or two, and the admin gets an invitation email.',
   'subscription-started': 'Subscription started.',
   ready: 'Customer created.',
   'ready-cloud':
     'Customer created. Their cloud apps are being made now, usually within a minute or two, and the admin gets an invitation email.',
   'ready-own-server':
-    "Customer created. Download each own-server app's setup file below and send it to their IT team. Any cloud apps are being made now and the admin gets an invitation email.",
+    "Done. Download each own-server app's setup file below and send it to their IT team. Any cloud apps are being made now and the admin gets an invitation email.",
 };
 
 export const metadata = { title: 'Customer' };
 
+/**
+ * One customer (owner, 20 Dec 2026): its apps as cards with the everyday buttons, the rarer ones in
+ * each card's ⋯ menu, anything still being made, and its history. The customer's own rare actions
+ * (edit, link by identifier, close) are in one More menu at the top. Every change happens here.
+ */
 export default async function CustomerPage({
   params,
   searchParams,
@@ -92,22 +106,30 @@ export default async function CustomerPage({
   const { id } = await params;
   const { done } = await searchParams;
   const operator = operatorFrom((await accessToken()) ?? '');
-  const canAudit = operator?.permissions.has('control:audit:read') === true;
-  const [customer, deployments, plans, sightings, onboardings, history] = await Promise.all([
+  const can = (permission: string) => operator?.permissions.has(permission) === true;
+  const canAudit = can('control:audit:read');
+  const [customer, deployments, plans, onboardings, history] = await Promise.all([
     apiGet<CustomerDetail>(`/admin/customers/${id}`, `/customers/${id}`),
     apiGet<Deployment[]>('/admin/deployments'),
     apiGet<Plan[]>('/admin/plans'),
-    apiGet<TenantSighting[]>('/admin/tenant-sightings'),
     apiGet<{ items: Onboarding[] }>(`/admin/onboardings?customerId=${id}&limit=50`),
     canAudit
       ? apiGet<AuditEvent[]>(`/admin/audit?customerId=${id}&limit=12`)
       : Promise.resolve([] as AuditEvent[]),
   ]);
+  // Licences live on the subscription: read only for apps on the customer's own server.
+  const ownServerLive = customer.tenants.flatMap((t) => {
+    const live = t.subscriptions.find((s) => s.status !== 'CANCELLED');
+    return t.deploymentType === 'ON_PREMISES' && live !== undefined ? [live.id] : [];
+  });
+  const details = await Promise.all(
+    ownServerLive.map((sid) => apiGet<SubscriptionDetail>(`/admin/subscriptions/${sid}`)),
+  );
   const choices = planChoices(plans);
   // Finished ones are apps below; only what is still on its way, or failed, is shown here.
-  const schoolsUnderway = onboardings.items.filter((o) => o.status !== 'DONE');
+  const underway = onboardings.items.filter((o) => o.status !== 'DONE');
   const held = new Set(customer.tenants.map((t) => t.product));
-  for (const o of schoolsUnderway) held.add(o.product);
+  for (const o of underway) held.add(o.product);
   const addable = APPS.filter((app) => !held.has(app));
   const country =
     customer.country === null
@@ -117,6 +139,72 @@ export default async function CustomerPage({
   const organisation = onboardings.items.find((o) => o.status === 'DONE')?.organisation;
   const now = new Date();
   const back = `/customers/${customer.id}`;
+
+  const customerMenu: MenuEntry[] = [
+    ...(can('control:customers:write')
+      ? [
+          {
+            id: 'edit',
+            label: 'Edit details',
+            hint: 'Name, country, contact email',
+            dialog: {
+              title: `Edit details: ${customer.name}`,
+              description: 'How the customer is named in Control and who Munaxa talks to.',
+              action: editCustomer,
+              confirmLabel: 'Save',
+              hidden: { customerId: customer.id, version: customer.version },
+              body: <CustomerFields customer={customer} />,
+            },
+          } satisfies MenuEntry,
+        ]
+      : []),
+    ...(canAudit
+      ? [{ id: 'history', label: 'All history', href: `/audit?customerId=${customer.id}` }]
+      : []),
+    ...(active && can('control:customers:write')
+      ? [
+          {
+            id: 'link',
+            label: 'Link an app by its identifier',
+            hint: 'Only when Munaxa support asks you to',
+            dialog: {
+              title: 'Link an app by its identifier',
+              description:
+                "Only for an app that already exists, when Munaxa support asks you to. The identifier is the app's own: copy it from the app, never invent one.",
+              action: linkTenant,
+              confirmLabel: 'Link',
+              hidden: { customerId: customer.id },
+              body: <LinkFields deployments={deployments} />,
+            },
+          } satisfies MenuEntry,
+        ]
+      : []),
+    ...(can('control:customers:write')
+      ? [
+          {
+            id: 'close',
+            label: active ? 'Close customer' : 'Reopen customer',
+            hint: active
+              ? 'No new apps. Changes nothing sold, deletes nothing.'
+              : 'Apps can be added again.',
+            destructive: active,
+            dialog: {
+              title: `${active ? 'Close' : 'Reopen'} ${customer.name}?`,
+              description: active
+                ? 'Closing stops new apps and subscriptions. It changes nothing already sold and deletes nothing.'
+                : 'Reopening lets you add apps again.',
+              action: setCustomerStatus,
+              confirmLabel: active ? 'Close customer' : 'Reopen customer',
+              hidden: {
+                customerId: customer.id,
+                version: customer.version,
+                status: active ? 'CLOSED' : 'ACTIVE',
+              },
+            },
+          } satisfies MenuEntry,
+        ]
+      : []),
+  ];
 
   return (
     <Page>
@@ -135,10 +223,11 @@ export default async function CustomerPage({
         actions={
           <div className="flex items-center gap-2">
             {!active && <Badge tone="muted">Closed</Badge>}
-            {active && addable.length > 0 && (
-              <a href="#add-app" className={buttonVariants()}>
+            <MoreMenu label="More" size="md" entries={customerMenu} />
+            {active && addable.length > 0 && can('control:subscriptions:write') && (
+              <Link href={`/customers/${customer.id}/add`} className={buttonVariants()}>
                 + Add an app
-              </a>
+              </Link>
             )}
           </div>
         }
@@ -149,9 +238,9 @@ export default async function CustomerPage({
         </Alert>
       )}
 
-      {customer.tenants.length === 0 && schoolsUnderway.length === 0 && (
+      {customer.tenants.length === 0 && underway.length === 0 && (
         <p className="text-sm text-muted-foreground">
-          This customer has no apps yet.{active && ' Add the ones they use below.'}
+          This customer has no apps yet.{active && ' Press Add an app to add the ones they use.'}
         </p>
       )}
 
@@ -162,14 +251,20 @@ export default async function CustomerPage({
             tenant={tenant}
             customer={customer}
             choices={choices}
+            cards={changeCardsFor(plans, tenant)}
+            detail={details.find((d) => d.tenant.id === tenant.id)}
             organisation={organisation}
             now={now}
             back={back}
+            can={{
+              write: can('control:subscriptions:write'),
+              licences: can('control:licences:issue'),
+            }}
           />
         ))}
       </div>
 
-      {schoolsUnderway.length > 0 && (
+      {underway.length > 0 && (
         <Card>
           <CardHeader>
             <CardTitle>Being set up</CardTitle>
@@ -189,7 +284,7 @@ export default async function CustomerPage({
                 </TR>
               </THead>
               <TBody>
-                {schoolsUnderway.map((o) => (
+                {underway.map((o) => (
                   <TR key={o.id}>
                     <TD>
                       <span className="inline-flex items-center gap-2">
@@ -203,7 +298,7 @@ export default async function CustomerPage({
                     <TD>
                       {o.status === 'PENDING' ? (
                         <Badge tone="muted">
-                          {o.afterOnboardingId === null
+                          {o.afterOnboardingId === null || o.afterOnboardingId === undefined
                             ? 'Being set up'
                             : 'Waiting for the first app'}
                         </Badge>
@@ -266,127 +361,16 @@ export default async function CustomerPage({
           </CardContent>
         </Card>
       )}
-
-      {active && addable.length > 0 && (
-        <Card id="add-app">
-          <CardHeader>
-            <CardTitle>Add an app</CardTitle>
-            <CardDescription>
-              Tick the app, say which one is theirs, and choose a plan. No identifiers to copy.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ActionForm action={addApps} submitLabel="Add">
-              <input type="hidden" name="customerId" value={customer.id} />
-              <AppPicker
-                apps={addable}
-                plans={choices}
-                sightings={sightings}
-                schoolDeployments={deployments
-                  .filter((d) => d.product === 'school')
-                  .map((d) => ({ id: d.id, name: d.name }))}
-                organisations={customer.tenants
-                  .filter((t) => t.product === 'docs' || t.product === 'work')
-                  .map((t) => t.reportedLabel)
-                  .filter((label): label is string => label !== null)}
-              />
-            </ActionForm>
-          </CardContent>
-        </Card>
-      )}
-
-      <details className="rounded-2xl border border-border p-4 text-sm">
-        <summary className="cursor-pointer font-medium">
-          More: link an app by its identifier, close the customer
-        </summary>
-        <div className="mt-4 flex flex-col gap-6">
-          {active && (
-            <details className="rounded-md border border-border p-4 text-sm">
-              <summary className="cursor-pointer font-medium">
-                Advanced: link an app by its identifier
-              </summary>
-              <p className="mt-2 text-muted-foreground">
-                Only for an app on the customer&apos;s own server (on premises), or when Munaxa
-                support asks you to. The identifier is the app&apos;s own; copy it from the app,
-                never invent one.
-              </p>
-              <div className="mt-3">
-                <ActionForm action={linkTenant} submitLabel="Link" tone="outline">
-                  <input type="hidden" name="customerId" value={customer.id} />
-                  <Field label="App" htmlFor="product" required>
-                    <Select id="product" name="product" required>
-                      <option value="school">Munaxa School</option>
-                      <option value="work">Munaxa Work</option>
-                      <option value="docs">Munaxa Docs</option>
-                    </Select>
-                  </Field>
-                  <Field label="Identifier" htmlFor="tenantRef" required>
-                    <Input
-                      id="tenantRef"
-                      name="tenantRef"
-                      required
-                      maxLength={128}
-                      className="font-mono"
-                    />
-                  </Field>
-                  <Field label="Name to show" htmlFor="displayName" required>
-                    <Input id="displayName" name="displayName" required maxLength={200} />
-                  </Field>
-                  <Field label="Runs on" htmlFor="deploymentType" required>
-                    <Select id="deploymentType" name="deploymentType" defaultValue="ON_PREMISES">
-                      <option value="ON_PREMISES">
-                        The customer&apos;s own server (licence file)
-                      </option>
-                      <option value="SAAS">Munaxa cloud</option>
-                    </Select>
-                  </Field>
-                  <Field
-                    label="Deployment"
-                    htmlFor="deploymentId"
-                    hint="Munaxa cloud only: the deployment of the same app."
-                  >
-                    <Select id="deploymentId" name="deploymentId">
-                      <option value="">—</option>
-                      {deployments.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {productName(d.product)}: {d.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                </ActionForm>
-              </div>
-            </details>
-          )}
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{active ? 'Close customer' : 'Reopen customer'}</CardTitle>
-              <CardDescription>
-                Closing stops new apps and subscriptions. It changes nothing already sold and
-                deletes nothing.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ActionForm
-                action={setCustomerStatus}
-                submitLabel={active ? 'Close customer' : 'Reopen customer'}
-                tone={active ? 'destructive' : 'outline'}
-                {...(active && { confirm: `Close ${customer.name}?` })}
-              >
-                <input type="hidden" name="customerId" value={customer.id} />
-                <input type="hidden" name="version" value={customer.version} />
-                <input type="hidden" name="status" value={active ? 'CLOSED' : 'ACTIVE'} />
-              </ActionForm>
-            </CardContent>
-          </Card>
-        </div>
-      </details>
     </Page>
   );
 }
 
 type TenantDetail = CustomerDetail['tenants'][number];
+
+const changeCardsFor = (plans: readonly Plan[], tenant: TenantDetail): PlanCard[] => {
+  const live = tenant.subscriptions.find((s) => s.status !== 'CANCELLED');
+  return live === undefined ? [] : changeCards(plans, tenant.product, live.planVersion.id);
+};
 
 const PER: Readonly<Record<string, string>> = { MONTHLY: '/month', YEARLY: '/year' };
 
@@ -397,26 +381,34 @@ const LENGTHS = [
 ] as const;
 
 /**
- * One app of the customer (owner's mockups, 17 Dec 2026): the Munaxa symbol in the app's colour,
- * where it runs, its plan and paid time, and the buttons for what usually comes next. Everything
- * else (identifiers, installations, earlier subscriptions) is folded away under Technical details.
+ * One app of the customer: the Munaxa symbol in the app's colour, where it runs, its plan and paid
+ * time, the buttons for what usually comes next, and a ⋯ menu for the rest. Identifiers are folded
+ * away under Technical details, for Munaxa support.
  */
 function AppCard({
   tenant,
   customer,
   choices,
+  cards,
+  detail,
   organisation,
   now,
   back,
+  can,
 }: {
   tenant: TenantDetail;
   customer: CustomerDetail;
   choices: ReturnType<typeof planChoices>;
+  cards: readonly PlanCard[];
+  /** The live subscription with its licences (own server only). */
+  detail: SubscriptionDetail | undefined;
   organisation: string | undefined;
   now: Date;
   back: string;
+  can: { write: boolean; licences: boolean };
 }): ReactNode {
   const live = tenant.subscriptions.find((s) => s.status !== 'CANCELLED');
+  const ended = live === undefined ? tenant.subscriptions[0] : undefined;
   const options = choices.filter((o) => o.product === tenant.product);
   const own = tenant.deploymentType === 'ON_PREMISES';
   const active = customer.status === 'ACTIVE';
@@ -433,17 +425,191 @@ function AppCard({
     live === undefined ? null : { subscriptionId: live.id, version: live.version, back };
   const pill =
     live === undefined
-      ? { tone: 'muted' as const, text: 'No subscription' }
+      ? ended !== undefined
+        ? { tone: 'muted' as const, text: 'Ended for good' }
+        : { tone: 'muted' as const, text: 'No subscription' }
       : paused
         ? { tone: 'danger' as const, text: 'Paused' }
-        : daysLate !== null
+        : daysLate !== null && live.status !== 'TRIAL'
           ? { tone: 'warning' as const, text: 'Payment late' }
-          : live.status === 'TRIAL'
-            ? { tone: 'default' as const, text: 'Free trial' }
-            : live.status === 'ACTIVE'
-              ? { tone: 'success' as const, text: monthly ? 'Paid monthly' : 'Paid' }
-              : { tone: statusTone(live.status), text: live.status };
+          : live.status === 'ACTIVE'
+            ? { tone: 'success' as const, text: monthly ? 'Paid monthly' : 'Paid' }
+            : {
+                tone:
+                  live.status === 'TRIAL'
+                    ? ('default' as const)
+                    : live.status === 'EXPIRED'
+                      ? ('danger' as const)
+                      : ('warning' as const),
+                text: statusWord(live.status),
+              };
   const v = live?.planVersion;
+  const licences = detail?.licences ?? [];
+  const inForce = licences.filter((l) => l.revokedAt === null);
+
+  const menu: MenuEntry[] =
+    hidden === null || live === undefined || !active || !can.write
+      ? []
+      : [
+          ...(live.status !== 'EXPIRED' && !own
+            ? [
+                {
+                  id: 'pay',
+                  label: 'Change how they pay',
+                  hint: monthly ? 'Now: every month' : 'Now: once for the contract',
+                  dialog: {
+                    title: `How they pay: ${who}`,
+                    description:
+                      'Control takes no payments. Every month: press Payment received each time they pay, and a late month shows on Home. Once: paid for the whole contract.',
+                    action: setPaymentSchedule,
+                    confirmLabel: 'Save',
+                    hidden,
+                    body: (
+                      <fieldset className="flex flex-col gap-1.5">
+                        <legend className="mb-1.5 text-sm font-medium">They pay</legend>
+                        <div className="segment">
+                          <label>
+                            <input
+                              type="radio"
+                              name="schedule"
+                              value="MONTHLY"
+                              defaultChecked={monthly}
+                              className="sr-only"
+                            />
+                            Every month
+                          </label>
+                          <label>
+                            <input
+                              type="radio"
+                              name="schedule"
+                              value="UPFRONT"
+                              defaultChecked={!monthly}
+                              className="sr-only"
+                            />
+                            Once for the contract
+                          </label>
+                        </div>
+                      </fieldset>
+                    ),
+                  },
+                } satisfies MenuEntry,
+              ]
+            : []),
+          ...(own && can.licences
+            ? [
+                {
+                  id: 'moved',
+                  label: 'Their server moved',
+                  hint: 'A new server with its own installation ID',
+                  dialog: {
+                    title: `Their server moved: ${who}`,
+                    description:
+                      'Usually nothing is needed: their IT copies the same setup file to the new server. Use this only when the new server has its own installation ID, then download the setup file again.',
+                    action: moveServer,
+                    confirmLabel: 'Register and make licence',
+                    hidden: { ...hidden, tenantLinkId: tenant.id },
+                    body: (
+                      <Field
+                        label="New server's installation ID"
+                        htmlFor={`inst-${tenant.id}`}
+                        hint="LICENSE_INSTALLATION_ID on the new server. Their IT can read it out."
+                        required
+                      >
+                        <Input
+                          id={`inst-${tenant.id}`}
+                          name="installationRef"
+                          required
+                          maxLength={128}
+                          className="font-mono"
+                        />
+                      </Field>
+                    ),
+                  },
+                } satisfies MenuEntry,
+                {
+                  id: 'code',
+                  label: 'Paste an activation code',
+                  hint: 'When their server shows a code',
+                  dialog: {
+                    title: `Activation code: ${who}`,
+                    description:
+                      'Paste the code their server shows. Control makes its licence; then download the setup file again. A code from a replaced server retires the old one, so the old licence stops working there.',
+                    action: activateCode,
+                    confirmLabel: 'Make licence',
+                    hidden: { back },
+                    body: (
+                      <Field label="Code" htmlFor={`code-${tenant.id}`} required>
+                        <Textarea
+                          id={`code-${tenant.id}`}
+                          name="code"
+                          rows={5}
+                          required
+                          className="font-mono"
+                        />
+                      </Field>
+                    ),
+                  },
+                } satisfies MenuEntry,
+                {
+                  id: 'licences',
+                  label: 'Licence history',
+                  hint: 'Every licence made for this app',
+                  dialog: {
+                    title: `Licences: ${who}`,
+                    description:
+                      'Newest first. The setup file always carries the newest licence for their server.',
+                    wide: true,
+                    body: <LicenceList licences={licences} product={tenant.product} />,
+                  },
+                } satisfies MenuEntry,
+                ...(inForce.length > 0
+                  ? [
+                      {
+                        id: 'withdraw',
+                        label: 'Withdraw a licence',
+                        hint: 'Issued by mistake, or the contract ended early',
+                        destructive: true,
+                        dialog: {
+                          title: `Withdraw a licence: ${who}`,
+                          description:
+                            'A server that is offline keeps using it until it gets the new list of withdrawn licences (download it from Licence history). Kept in History.',
+                          action: withdrawLicence,
+                          confirmLabel: 'Withdraw',
+                          hidden: { back },
+                          body: <WithdrawFields licences={inForce} tenantId={tenant.id} />,
+                        },
+                      } satisfies MenuEntry,
+                    ]
+                  : []),
+              ]
+            : []),
+          {
+            id: 'end',
+            label: 'End this app',
+            hint: 'For good. They keep read access and can export.',
+            destructive: true,
+            dialog: {
+              title: `End this app: ${who}`,
+              description:
+                'The subscription ends for good: they can still sign in, read and export what they have, but cannot change anything. Nothing is deleted. To stop for a while, use Pause instead.',
+              action: endApp,
+              confirmLabel: 'End this app',
+              hidden,
+              body: (
+                <Field label="Why (kept in History)" htmlFor={`end-${tenant.id}`} required>
+                  <Textarea
+                    id={`end-${tenant.id}`}
+                    name="reason"
+                    rows={2}
+                    required
+                    minLength={3}
+                    maxLength={500}
+                  />
+                </Field>
+              ),
+            },
+          } satisfies MenuEntry,
+        ];
 
   return (
     <Card className={paused ? 'border-red-300' : undefined}>
@@ -508,18 +674,24 @@ function AppCard({
             )}
           </dl>
         )}
+        {ended !== undefined && (
+          <p className="text-sm text-muted-foreground">
+            {ended.planVersion.plan.name}, ended {longDate(ended.cancelledAt ?? ended.expiresAt)}.
+            They can still read and export what they have.
+          </p>
+        )}
 
         {hidden !== null && live !== undefined && active && (
           <div className="flex flex-wrap gap-2">
-            {own && server !== undefined && (
+            {own && server !== undefined && can.licences && (
               <a href={`/setup-files/${live.id}`} className={buttonVariants('default', 'sm')}>
                 ⬇ Setup file
               </a>
             )}
-            {monthly && live.status !== 'TRIAL' && !paused && (
+            {can.write && monthly && live.status !== 'TRIAL' && !paused && (
               <PaymentButton who={who} hidden={hidden} />
             )}
-            {paused && (
+            {can.write && paused && (
               <>
                 {monthly && <PaymentButton who={who} hidden={hidden} resume />}
                 <QuickAction
@@ -531,7 +703,7 @@ function AppCard({
                 />
               </>
             )}
-            {live.status === 'TRIAL' && (
+            {can.write && live.status === 'TRIAL' && (
               <QuickAction
                 action={extendTerm}
                 label="Make it paid"
@@ -543,34 +715,54 @@ function AppCard({
                 <LengthChoice legend="How long" options={LENGTHS} defaultValue={12} />
               </QuickAction>
             )}
-            {['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD', 'EXPIRED'].includes(live.status) && (
+            {can.write &&
+              ['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD', 'EXPIRED'].includes(live.status) && (
+                <QuickAction
+                  action={extendTerm}
+                  label="Renew"
+                  title={`Renew: ${who}`}
+                  description={
+                    own
+                      ? 'More time from the end of the current licence, so renewing early loses nothing. A new licence is made for their server; then download the setup file again.'
+                      : 'More time from the end of the current contract, so renewing early loses nothing.'
+                  }
+                  confirmLabel="Renew"
+                  hidden={{
+                    ...hidden,
+                    event: 'RENEW',
+                    ...(own && server !== undefined && { installationRef: server.installationRef }),
+                  }}
+                >
+                  <LengthChoice legend="For" options={LENGTHS} defaultValue={12} />
+                </QuickAction>
+              )}
+            {can.write && live.status !== 'EXPIRED' && cards.length > 0 && (
               <QuickAction
-                action={extendTerm}
-                label="Renew 1 year"
-                title={`Renew: ${who}`}
-                description={
-                  own
-                    ? 'A new year from the end of the current licence, so renewing early loses nothing. A new licence is made for their server; then download the setup file again.'
-                    : 'A new year from the end of the current contract, so renewing early loses nothing.'
-                }
-                hidden={{
-                  ...hidden,
-                  event: 'RENEW',
-                  months: 12,
-                  ...(own && server !== undefined && { installationRef: server.installationRef }),
-                }}
-              />
+                action={changePlanTo}
+                label="Change plan"
+                title={`Change plan: ${who}`}
+                description={`Now on ${v?.plan.name ?? 'a plan'}. The new plan starts today; the ${own ? 'licence' : 'contract'} end stays the same.${own ? ' Then download the setup file again.' : ''}`}
+                confirmLabel="Change plan"
+                hidden={hidden}
+                wide
+              >
+                <PlanCards cards={cards} name={`plan-${tenant.id}`} />
+                <p className="text-sm text-muted-foreground">
+                  Going down: if they have more than the new plan allows, the app stops adding more
+                  until they are under it. Nothing is deleted.
+                </p>
+              </QuickAction>
             )}
-            <Link href={`/subscriptions/${live.id}`} className={buttonVariants('outline', 'sm')}>
-              Change plan
-            </Link>
-            {!paused && ['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD', 'TRIAL'].includes(live.status) && (
-              <PauseButton who={who} hidden={hidden} />
-            )}
+            {can.write &&
+              !paused &&
+              ['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD', 'TRIAL'].includes(live.status) && (
+                <PauseButton who={who} hidden={hidden} />
+              )}
+            <MoreMenu label={`More for ${shortApp(tenant.product)}`} entries={menu} />
           </div>
         )}
 
-        {live === undefined && active && options.length > 0 && (
+        {live === undefined && active && can.write && options.length > 0 && (
           <ActionForm action={createSubscription} submitLabel="Start subscription">
             <input type="hidden" name="tenantLinkId" value={tenant.id} />
             <input type="hidden" name="customerId" value={customer.id} />
@@ -607,7 +799,7 @@ function AppCard({
         )}
 
         <details className="text-sm text-muted-foreground">
-          <summary className="cursor-pointer">Technical details</summary>
+          <summary className="cursor-pointer">Technical details (for Munaxa support)</summary>
           <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
             <dt>Identifier in {productName(tenant.product)}</dt>
             <dd className="font-mono break-all">{tenant.tenantRef}</dd>
@@ -617,12 +809,6 @@ function AppCard({
                 ? "The customer's own server (licence file)"
                 : `Munaxa cloud, server ${tenant.deployment?.name ?? '—'}`}
             </dd>
-            {live !== undefined && (
-              <>
-                <dt>Plan terms</dt>
-                <dd>version {live.planVersion.version}</dd>
-              </>
-            )}
             {tenant.installations.map((i) => (
               <Fragment key={i.id}>
                 <dt>Server ({i.status === 'ACTIVE' ? 'in use' : 'replaced'})</dt>
@@ -632,43 +818,238 @@ function AppCard({
               </Fragment>
             ))}
           </dl>
+          {live !== undefined && (
+            <p className="mt-2">
+              <Link href={`/subscriptions/${live.id}`} className="underline">
+                Every subscription step, by hand
+              </Link>{' '}
+              (rarely needed: marking late or ending a term early).
+            </p>
+          )}
           {tenant.subscriptions.length > (live === undefined ? 0 : 1) && (
             <ul className="mt-2 list-disc ps-5">
               {tenant.subscriptions
                 .filter((s) => s.id !== live?.id)
                 .map((s) => (
                   <li key={s.id}>
-                    Earlier: {s.planVersion.plan.name}, {s.status.toLowerCase()},{' '}
-                    {formatDate(s.cancelledAt ?? s.expiresAt ?? s.trialEndsAt)}{' '}
-                    <Link href={`/subscriptions/${s.id}`} className="underline">
-                      Open
-                    </Link>
+                    Earlier: {s.planVersion.plan.name}, {statusWord(s.status).toLowerCase()},{' '}
+                    {longDate(s.cancelledAt ?? s.expiresAt ?? s.trialEndsAt)}
                   </li>
                 ))}
             </ul>
           )}
-          {own && active && (
-            <div className="mt-3">
-              <ActionForm
-                action={registerInstallation}
-                submitLabel="Register a new server"
-                tone="outline"
-              >
-                <input type="hidden" name="tenantLinkId" value={tenant.id} />
-                <input type="hidden" name="customerId" value={customer.id} />
-                <Field
-                  label="New server's identifier"
-                  htmlFor={`inst-${tenant.id}`}
-                  hint="Only when they move to another server: the LICENSE_INSTALLATION_ID set on it."
-                  required
-                >
-                  <Input id={`inst-${tenant.id}`} name="installationRef" required maxLength={128} />
-                </Field>
-              </ActionForm>
-            </div>
-          )}
         </details>
       </CardContent>
     </Card>
+  );
+}
+
+/** The plans to change to, as cards to pick one of (Change plan). */
+function PlanCards({ cards, name }: { cards: readonly PlanCard[]; name: string }): ReactNode {
+  return (
+    <fieldset className="grid gap-3 md:grid-cols-2">
+      <legend className="sr-only">New plan</legend>
+      {cards.map((c, i) => (
+        <label
+          key={c.id}
+          className="choice flex cursor-pointer flex-col gap-1 rounded-2xl border border-border p-4 has-[:checked]:border-[#2b3a67] has-[:checked]:bg-[#f7f9ff]"
+        >
+          <span className="flex items-center justify-between gap-2">
+            <span className="font-semibold">{c.name}</span>
+            <input
+              type="radio"
+              name="planVersionId"
+              value={c.id}
+              defaultChecked={i === 0}
+              required
+              className="size-4 accent-[#2b3a67]"
+              aria-describedby={`${name}-${c.id}`}
+            />
+          </span>
+          <span className="text-xl font-semibold" id={`${name}-${c.id}`}>
+            {c.price ?? 'No price'}{' '}
+            <span className="text-sm font-normal text-muted-foreground">{c.per}</span>
+          </span>
+          {c.points.length > 0 && (
+            <ul className="list-disc ps-5 text-sm text-muted-foreground">
+              {c.points.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          )}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** Every licence made for an own-server app, newest first, with its file. */
+function LicenceList({
+  licences,
+  product,
+}: {
+  licences: SubscriptionDetail['licences'];
+  product: string;
+}): ReactNode {
+  if (licences.length === 0)
+    return <p className="text-sm text-muted-foreground">No licence has been made yet.</p>;
+  return (
+    <div className="flex flex-col gap-3">
+      <Table>
+        <THead>
+          <TR>
+            <TH>Made</TH>
+            <TH>Ends</TH>
+            <TH>Server</TH>
+            <TH />
+          </TR>
+        </THead>
+        <TBody>
+          {[...licences]
+            .sort((a, b) => b.issuedAt.localeCompare(a.issuedAt))
+            .map((l) => (
+              <TR key={l.id}>
+                <TD>{longDate(l.issuedAt)}</TD>
+                <TD>{longDate(l.expiresAt)}</TD>
+                <TD className="font-mono text-xs">
+                  {l.installation === null
+                    ? 'any (first start)'
+                    : `…${l.installation.installationRef.slice(-6)}`}
+                </TD>
+                <TD>
+                  {l.revokedAt === null ? (
+                    <a href={`/licences/${l.id}/download`} className="underline">
+                      Download
+                    </a>
+                  ) : (
+                    <Badge tone="muted">Withdrawn</Badge>
+                  )}
+                </TD>
+              </TR>
+            ))}
+        </TBody>
+      </Table>
+      <p className="text-sm">
+        <a href={`/products/${product}/revocation-list`} download className="underline">
+          Download the list of withdrawn {shortApp(product)} licences
+        </a>{' '}
+        <span className="text-muted-foreground">
+          for a server that is offline: it goes next to the licence file.
+        </span>
+      </p>
+    </div>
+  );
+}
+
+function WithdrawFields({
+  licences,
+  tenantId,
+}: {
+  licences: SubscriptionDetail['licences'];
+  tenantId: string;
+}): ReactNode {
+  return (
+    <>
+      <Field label="Licence" htmlFor={`wl-${tenantId}`} required>
+        <Select id={`wl-${tenantId}`} name="licenceId" required>
+          {licences.map((l) => (
+            <option key={l.id} value={l.id}>
+              Made {longDate(l.issuedAt)}, ends {longDate(l.expiresAt)}
+              {l.installation === null
+                ? ''
+                : `, server …${l.installation.installationRef.slice(-6)}`}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Why" htmlFor={`wc-${tenantId}`} required>
+        <Select id={`wc-${tenantId}`} name="category" required>
+          <option value="ISSUED_IN_ERROR">Made by mistake</option>
+          <option value="CONTRACT_ENDED">The contract ended early</option>
+          <option value="SUPERSEDED">A newer licence replaces it</option>
+          <option value="KEY_COMPROMISE">Munaxa's signing key was exposed</option>
+        </Select>
+      </Field>
+      <Field label="In a few words (kept in History)" htmlFor={`wr-${tenantId}`} required>
+        <Input id={`wr-${tenantId}`} name="reason" required minLength={3} maxLength={500} />
+      </Field>
+    </>
+  );
+}
+
+function CustomerFields({ customer }: { customer: CustomerDetail }): ReactNode {
+  return (
+    <>
+      <Field label="Customer name" htmlFor="edit-name" required>
+        <Input id="edit-name" name="name" required maxLength={200} defaultValue={customer.name} />
+      </Field>
+      <Field label="Legal name" htmlFor="edit-legal" hint="Only if it differs, for contracts.">
+        <Input
+          id="edit-legal"
+          name="legalName"
+          maxLength={300}
+          defaultValue={customer.legalName ?? ''}
+        />
+      </Field>
+      <Field label="Country" htmlFor="edit-country">
+        <Select id="edit-country" name="country" defaultValue={customer.country ?? ''}>
+          <option value="">Not recorded</option>
+          {countries().map((c) => (
+            <option key={c.code} value={c.code}>
+              {c.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Field label="Contact email" htmlFor="edit-email">
+        <Input
+          id="edit-email"
+          name="contactEmail"
+          type="email"
+          maxLength={320}
+          defaultValue={customer.contactEmail ?? ''}
+        />
+      </Field>
+    </>
+  );
+}
+
+function LinkFields({ deployments }: { deployments: readonly Deployment[] }): ReactNode {
+  return (
+    <>
+      <Field label="App" htmlFor="link-product" required>
+        <Select id="link-product" name="product" required>
+          <option value="school">Munaxa School</option>
+          <option value="work">Munaxa Work</option>
+          <option value="docs">Munaxa Docs</option>
+        </Select>
+      </Field>
+      <Field label="Identifier" htmlFor="link-ref" required>
+        <Input id="link-ref" name="tenantRef" required maxLength={128} className="font-mono" />
+      </Field>
+      <Field label="Name to show" htmlFor="link-name" required>
+        <Input id="link-name" name="displayName" required maxLength={200} />
+      </Field>
+      <Field label="Runs on" htmlFor="link-type" required>
+        <Select id="link-type" name="deploymentType" defaultValue="ON_PREMISES">
+          <option value="ON_PREMISES">The customer&apos;s own server (licence file)</option>
+          <option value="SAAS">Munaxa cloud</option>
+        </Select>
+      </Field>
+      <Field
+        label="Cloud server"
+        htmlFor="link-dep"
+        hint="Munaxa cloud only: the same app's server."
+      >
+        <Select id="link-dep" name="deploymentId">
+          <option value="">—</option>
+          {deployments.map((d) => (
+            <option key={d.id} value={d.id}>
+              {productName(d.product)}: {d.name}
+            </option>
+          ))}
+        </Select>
+      </Field>
+    </>
   );
 }

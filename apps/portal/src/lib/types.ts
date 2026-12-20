@@ -11,6 +11,41 @@ export interface Customer {
   _count?: { tenants: number };
 }
 
+/** One app of a customer, as the Customers list shows it (20 Dec 2026). */
+export interface CustomerApp {
+  tenantLinkId: string;
+  product: string;
+  where: 'CLOUD' | 'OWN_SERVER';
+  subscription: {
+    id: string;
+    /** As it is now (a trial past its end reads as ended). */
+    status: string;
+    paymentSchedule: 'MONTHLY' | 'UPFRONT' | null;
+    paidUntil: string | null;
+    late: boolean;
+    daysLate: number;
+    trialEndsAt: string | null;
+    expiresAt: string | null;
+  } | null;
+}
+
+export const CUSTOMER_FILTERS = [
+  'late',
+  'trial',
+  'ending',
+  'paused',
+  'own-server',
+  'closed',
+] as const;
+export type CustomerFilter = (typeof CUSTOMER_FILTERS)[number];
+
+export interface CustomerList {
+  items: (Customer & { apps: CustomerApp[] })[];
+  total: number;
+  offset: number;
+  counts: Record<'active' | CustomerFilter, number>;
+}
+
 export interface Deployment {
   id: string;
   product: string;
@@ -192,6 +227,8 @@ export interface Onboarding {
   tenantSlug: string;
   displayName: string;
   organisation: string;
+  /** Whether the app joined an organisation that was already there (false: this request made it). */
+  existingOrganisation?: boolean;
   /** Another app of the same setup that makes the shared organisation first, or null. */
   afterOnboardingId?: string | null;
   status: 'PENDING' | 'DONE' | 'FAILED';

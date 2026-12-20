@@ -126,6 +126,29 @@ export class CatalogueController {
     return this.catalogue.draftVersion(operator, id, body, requestId);
   }
 
+  /** "Save and sell": new terms on sale at once; the plan's earlier terms stop being sold. */
+  @Post('plans/:id/sell')
+  @RequirePermission(ControlPermission.CATALOGUE_WRITE)
+  sell(
+    @CurrentOperator() operator: OperatorPrincipal,
+    @Param('id', new ZodPipe(uuidParam)) id: string,
+    @Body(new ZodPipe(termsBody)) body: z.infer<typeof termsBody>,
+    @RequestId() requestId?: string,
+  ) {
+    return this.catalogue.sell(operator, id, body, requestId);
+  }
+
+  /** "Stop selling": no version of the plan is sold any more. Subscribers keep theirs. */
+  @Post('plans/:id/stop-selling')
+  @RequirePermission(ControlPermission.CATALOGUE_WRITE)
+  stopSelling(
+    @CurrentOperator() operator: OperatorPrincipal,
+    @Param('id', new ZodPipe(uuidParam)) id: string,
+    @RequestId() requestId?: string,
+  ) {
+    return this.catalogue.stopSelling(operator, id, requestId);
+  }
+
   @Put('plan-versions/:id')
   @RequirePermission(ControlPermission.CATALOGUE_WRITE)
   updateDraft(

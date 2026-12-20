@@ -3,6 +3,7 @@
  * complete, and the one request it becomes (`POST /admin/customers/setup`). Pure, so it is tested
  * without a browser; the API checks everything again.
  */
+import { formatMoney } from './format';
 import { describeLimit, featureName, limitName } from './plan-catalogue';
 import { suggestSlug } from './customer-setup';
 import type { Plan } from './types';
@@ -12,6 +13,41 @@ export type WizardApp = (typeof WIZARD_APPS)[number];
 export type Where = 'CLOUD' | 'OWN_SERVER';
 
 export const STEPS = ['Customer', 'Apps', 'Plans', 'Admin', 'Check and create'] as const;
+
+/**
+ * "Add an app" (owner, 20 Dec 2026): the same steps as New customer, for a customer who already
+ * exists. The customer step is skipped; its cloud apps join the organisation it already has.
+ */
+export interface AddTo {
+  readonly customerId: string;
+  readonly customerName: string;
+  /** The customer's Munaxa organisation, when it has one: new cloud apps join it. */
+  readonly organisation: string | null;
+  /** The apps it already has: they cannot be added twice. */
+  readonly held: readonly WizardApp[];
+}
+
+/** The steps shown: New customer has all five; Add an app starts at Apps. */
+export const stepsFor = (adding: boolean): readonly { index: number; label: string }[] =>
+  STEPS.map((label, index) => ({
+    index,
+    label: adding && index === 4 ? 'Check and add' : label,
+  })).filter((s) => !adding || s.index > 0);
+
+/** The wizard's start for Add an app: the customer and its organisation known. */
+export const addState = (add: AddTo): WizardState => {
+  const start = initialState();
+  return {
+    ...start,
+    customer: { ...start.customer, name: add.customerName },
+    admin: {
+      ...start.admin,
+      organisation: add.organisation ?? suggestOrganisation(add.customerName),
+      schoolName: add.customerName,
+      schoolCode: suggestSlug(add.customerName),
+    },
+  };
+};
 
 /** One plan the operator can sell, drawn as a card. */
 export interface PlanCard {
@@ -48,7 +84,7 @@ export function planCards(plans: readonly Plan[]): PlanCard[] {
           price:
             v.priceMinor === null || v.currency === null
               ? null
-              : `${(v.priceMinor / 100).toLocaleString('en', { maximumFractionDigits: 2 })} ${v.currency}`,
+              : formatMoney(v.priceMinor, v.currency),
           per: v.billingPeriod === null ? '' : (PER[v.billingPeriod] ?? ''),
           trialDays: v.trialDays,
           points: [...limits, ...features].slice(0, 4),
@@ -174,6 +210,18 @@ type Plain = Record<string, unknown>;
 const optional = (value: string): string | undefined =>
   value.trim() === '' ? undefined : value.trim();
 
+/** Add an app: the apps only, cloud ones joining the customer's organisation when it has one. */
+export function addBody(state: WizardState, add: AddTo): { apps: Plain[] } {
+  const joins = add.organisation !== null;
+  return {
+    apps: setupBody(state).apps.map((app) =>
+      joins && app['kind'] !== 'OWN_SERVER'
+        ? { ...app, organisation: add.organisation, existingOrganisation: true }
+        : app,
+    ),
+  };
+}
+
 /** The request the last step sends. */
 export function setupBody(state: WizardState): { customer: Plain; apps: Plain[] } {
   const c = state.customer;
@@ -217,4 +265,28 @@ export function setupBody(state: WizardState): { customer: Plain; apps: Plain[] 
     };
   });
   return { customer, apps };
+}
+
+/**
+ * The plans an app can change to (Change plan, 20 Dec 2026): each plan of the same app on sale
+ * now, by its newest terms, without the one the customer is on.
+ */
+export function changeCards(
+  plans: readonly Plan[],
+  product: string,
+  currentVersionId: string,
+): PlanCard[] {
+  const newest = new Set(
+    plans
+      .filter((p) => p.product === product)
+      .flatMap((p) => {
+        const onSale = p.versions
+          .filter((v) => v.state === 'PUBLISHED')
+          .sort((a, b) => b.version - a.version);
+        return onSale.length === 0 ? [] : [onSale[0]!.id];
+      }),
+  );
+  return planCards(plans)
+    .filter((c) => newest.has(c.id) && c.id !== currentVersionId)
+    .map((c) => ({ ...c, name: c.name.replace(/ \(older terms \d+\)$/, '') }));
 }

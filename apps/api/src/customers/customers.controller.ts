@@ -8,7 +8,7 @@ import type { OperatorPrincipal } from '../auth/principal';
 import { expectedVersion, pageSchema, uuidParam } from '../core/http';
 import { productSchema } from '../core/products';
 import { ZodPipe } from '../core/validation';
-import { CustomersService } from './customers.service';
+import { CUSTOMER_FILTERS, CustomersService } from './customers.service';
 import { TenantSightingsService } from './tenant-sightings.service';
 
 const customerBody = z.object({
@@ -55,6 +55,8 @@ const sightingQuery = z.object({ product: productSchema.optional() });
 const listQuery = pageSchema.extend({
   search: z.string().max(200).optional(),
   status: z.enum(['ACTIVE', 'CLOSED']).optional(),
+  /** One of the Customers list chips: late, trial, ending, paused, own-server, closed. */
+  show: z.enum(CUSTOMER_FILTERS).optional(),
 });
 
 const tenantQuery = pageSchema.extend({
@@ -73,8 +75,8 @@ export class CustomersController {
   @Get('customers')
   @RequirePermission(ControlPermission.CUSTOMERS_READ)
   async list(@Query(new ZodPipe(listQuery)) query: z.infer<typeof listQuery>) {
-    const [items, total] = await this.customers.list(query);
-    return { items, total, limit: query.limit, offset: query.offset };
+    const { items, total, counts } = await this.customers.list(query);
+    return { items, total, counts, limit: query.limit, offset: query.offset };
   }
 
   @Get('customers/:id')

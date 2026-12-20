@@ -27,24 +27,24 @@ import type { Deployment } from '@/lib/types';
 
 import { createDeployment, issueCredential, revokeCredential } from '../../actions';
 
-export const metadata = { title: 'App servers' };
+export const metadata = { title: 'Settings' };
 
 export default async function DeploymentsPage(): Promise<ReactNode> {
   const deployments = await apiGet<Deployment[]>('/admin/deployments', '/deployments');
   return (
     <Page>
       <PageHeader
-        title="App servers"
+        title="Settings: app servers"
         description="Set up once per app, then left alone: each running copy of Docs, Work or School on AWS (for example docs-nonprod), and the key it uses to ask Control what each customer may use. You don't need this page to add customers."
       />
       {deployments.map((d) => (
         <Card key={d.id}>
           <CardHeader>
             <CardTitle>
-              {productName(d.product)} — {d.name}
+              {productName(d.product)}, {d.name}
             </CardTitle>
             <CardDescription>
-              {d._count.tenants} tenant(s)
+              {d._count.tenants} customer app{d._count.tenants === 1 ? '' : 's'}
               {d.delivery !== null && (
                 <>
                   {' · '}new credentials go straight to AWS secret{' '}
@@ -57,7 +57,7 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
             <Table>
               <THead>
                 <TR>
-                  <TH>Credential</TH>
+                  <TH>Key</TH>
                   <TH>Created</TH>
                   <TH>Last used</TH>
                   <TH>Status</TH>
@@ -74,16 +74,16 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
                     <TD>{formatDateTime(c.lastUsedAt)}</TD>
                     <TD>
                       {c.revokedAt === null ? (
-                        <Badge tone="success">Active</Badge>
+                        <Badge tone="success">In use</Badge>
                       ) : (
-                        <Badge tone="muted">Revoked</Badge>
+                        <Badge tone="muted">Withdrawn</Badge>
                       )}
                     </TD>
                   </TR>
                 ))}
               </TBody>
             </Table>
-            <ActionForm action={issueCredential} submitLabel="Issue credential" tone="outline">
+            <ActionForm action={issueCredential} submitLabel="Make a new key" tone="outline">
               <input type="hidden" name="deploymentId" value={d.id} />
               <Field
                 label="Label"
@@ -101,11 +101,11 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
             {d.credentials.some((c) => c.revokedAt === null) && (
               <ActionForm
                 action={revokeCredential}
-                submitLabel="Revoke credential"
+                submitLabel="Withdraw a key"
                 tone="destructive"
-                confirm="Revoke? The deployment loses access at its next request."
+                confirm="Withdraw this key? The app server is refused from its next request."
               >
-                <Field label="Credential" htmlFor={`revoke-${d.id}`} required>
+                <Field label="Key" htmlFor={`revoke-${d.id}`} required>
                   <Select id={`revoke-${d.id}`} name="credentialId" required>
                     {d.credentials
                       .filter((c) => c.revokedAt === null)
@@ -123,11 +123,11 @@ export default async function DeploymentsPage(): Promise<ReactNode> {
       ))}
       <Card>
         <CardHeader>
-          <CardTitle>New deployment</CardTitle>
+          <CardTitle>New app server</CardTitle>
         </CardHeader>
         <CardContent>
-          <ActionForm action={createDeployment} submitLabel="Create deployment">
-            <Field label="Product" htmlFor="product" required>
+          <ActionForm action={createDeployment} submitLabel="Add app server">
+            <Field label="App" htmlFor="product" required>
               <Select id="product" name="product" required>
                 <option value="school">Munaxa School</option>
                 <option value="work">Munaxa Work</option>

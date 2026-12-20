@@ -14,7 +14,6 @@ const TERMS: readonly { term: string; also?: string; meaning: string; where: str
   },
   {
     term: 'App',
-    also: 'tenant',
     meaning:
       "The customer's own space inside Munaxa Docs, Work or School, in the Munaxa cloud or on their own server. Control makes it for them when you add the customer; you never type an identifier.",
     where: "The customer's page, under Apps",
@@ -26,16 +25,17 @@ const TERMS: readonly { term: string; also?: string; meaning: string; where: str
     where: 'Plans and prices',
   },
   {
-    term: 'Plan version',
+    term: 'Save and sell',
     meaning:
-      "The plan's terms at one point in time. When you change a price or a limit, Control keeps the old terms for customers who already bought them and sells the new ones from then on. Day to day you can ignore versions: you choose a plan by its name.",
-    where: "Plans and prices, on each plan's page",
+      'How you change a plan: edit what it includes or its price and press Save and sell. The new terms are on sale at once; customers who bought the plan before keep what they bought. Stop selling takes a plan off sale; those who have it keep it.',
+    where: 'Plans and prices',
   },
   {
     term: 'Subscription',
     meaning:
-      'One customer on one plan for one app, with a start, an end and a status: free trial, paid, payment overdue, grace period, ended, paused or cancelled. Without a subscription the customer cannot use the app.',
-    where: "The customer's page, and All subscriptions",
+      'One customer on one plan for one app, with a start, an end and how it stands: Free trial, Paid, Payment late, Paused, Ended or Ended for good. Without a subscription the customer cannot use the app.',
+    where:
+      "The customer's page, on each app card; Customers shows them all, with chips such as Payment late",
   },
   {
     term: 'Paid every month',
@@ -44,24 +44,23 @@ const TERMS: readonly { term: string; also?: string; meaning: string; where: str
     where: "Home, and the customer's page",
   },
   {
-    term: 'Pause',
-    also: 'suspended',
+    term: 'Paused',
     meaning:
       'The customer can still sign in and read everything but cannot change anything. Nothing is deleted. Only you pause, never Control by itself; Payment received or Resume ends it.',
     where: "Home, and the customer's page",
   },
   {
     term: 'App server',
-    also: 'deployment',
     meaning:
       'A running copy of an app on AWS, for example docs-nonprod. It is set up once by the Munaxa team, together with the key it uses to ask Control what each customer may use. You do not need it to add customers.',
-    where: 'App servers',
+    where: 'More, Settings',
   },
   {
     term: 'Setup file and licence',
     meaning:
-      'Only for a customer who runs an app on their own server: one file (a .zip) with the signed licence, the settings and a short README for their IT team. Renew 1 year makes a new licence for the same server; download the setup file again and send it. A server that shows an activation code can also be given its licence by pasting the code.',
-    where: "Own-server licences, and the customer's page",
+      'Only for a customer who runs an app on their own server: one file (a .zip) with the signed licence, the settings and a short README for their IT team. Renew makes a new licence for the same server; download the setup file again and send it. A server that shows an activation code can also be given its licence by pasting the code.',
+    where:
+      "The customer's page, on the app card (Setup file, and the ⋯ menu); Customers, chip Own server",
   },
 ];
 

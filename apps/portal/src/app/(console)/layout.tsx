@@ -9,27 +9,9 @@ import { accessToken, operatorFrom, signInPath } from '@/lib/session';
 const DESTINATIONS: readonly (Destination & { readonly requires: string | null })[] = [
   { href: '/', label: 'Home', icon: 'home', requires: 'control:subscriptions:read' },
   { href: '/customers', label: 'Customers', icon: 'customers', requires: 'control:customers:read' },
-  {
-    href: '/own-server',
-    label: 'Own-server licences',
-    icon: 'own-server',
-    requires: 'control:subscriptions:read',
-  },
   { href: '/plans', label: 'Plans and prices', icon: 'plans', requires: 'control:catalogue:read' },
-  {
-    href: '/deployments',
-    label: 'App servers',
-    icon: 'deployments',
-    requires: 'control:catalogue:read',
-  },
-  {
-    href: '/subscriptions',
-    label: 'All subscriptions',
-    icon: 'subscriptions',
-    requires: 'control:subscriptions:read',
-  },
-  { href: '/reports', label: 'Reports', icon: 'reports', requires: 'control:subscriptions:read' },
   { href: '/audit', label: 'History', icon: 'audit', requires: 'control:audit:read' },
+  { href: '/deployments', label: 'Settings', icon: 'settings', requires: 'control:catalogue:read' },
   { href: '/help', label: 'Help', icon: 'help', requires: null },
 ];
 

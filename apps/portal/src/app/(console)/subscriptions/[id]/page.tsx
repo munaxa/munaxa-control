@@ -33,6 +33,7 @@ import { describeLimit, featureName, limitName } from '@/lib/plan-catalogue';
 import type { Plan, SubscriptionDetail } from '@/lib/types';
 
 import { changePlan, issueLicence, revokeLicence, transitionSubscription } from '../../../actions';
+import { DateField } from '@/components/calendar/calendar';
 
 export const metadata = { title: 'Subscription' };
 
@@ -217,7 +218,7 @@ export default async function SubscriptionPage({
                           htmlFor={`term-${event}`}
                           hint="Leave empty for one billing period."
                         >
-                          <Input id={`term-${event}`} name="expiresAt" type="date" />
+                          <DateField id={`term-${event}`} name="expiresAt" />
                         </Field>
                       )}
                       <Field
@@ -337,7 +338,7 @@ export default async function SubscriptionPage({
                   htmlFor="licence-ends"
                   hint="Never beyond the subscription term or the maximum licence term."
                 >
-                  <Input id="licence-ends" name="expiresAt" type="date" />
+                  <DateField id="licence-ends" name="expiresAt" />
                 </Field>
               </ActionForm>
             )}

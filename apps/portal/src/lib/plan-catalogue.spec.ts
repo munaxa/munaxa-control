@@ -44,7 +44,7 @@ describe('PLAN_CATALOGUE', () => {
       'staff',
       'storage_gb',
     ]);
-    expect(PLAN_CATALOGUE['school']?.features).toHaveLength(12);
+    expect(PLAN_CATALOGUE['school']?.features).toHaveLength(13);
   });
 
   it('gives every entry a name and a description, and keys in the shared grammar', () => {

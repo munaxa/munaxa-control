@@ -161,7 +161,7 @@ export const PLAN_CATALOGUE: Readonly<Record<string, ProductCatalogue>> = {
   school: {
     alwaysIncluded:
       'Admissions, students, attendance, finance, academics, timetable, communication, reports, the parent portal and the student app.',
-    note: 'School records these features on the plan, but does not yet switch any of them off when a plan leaves them out. The limits below are enforced.',
+    note: 'School switches Bus tracking off when a plan leaves it out. It records the other features on the plan but does not yet switch them off. The limits below are enforced.',
     features: [
       {
         key: 'api',
@@ -222,6 +222,12 @@ export const PLAN_CATALOGUE: Readonly<Record<string, ProductCatalogue>> = {
         key: 'enterprise_ai',
         name: 'Enterprise AI',
         description: 'AI features for large schools and groups.',
+      },
+      {
+        key: 'bus_tracking',
+        name: 'Bus tracking',
+        description:
+          "Live bus tracking, the Munaxa Driver app and the parents' Bus tab. Without it the school cannot use buses.",
       },
     ],
     limits: [

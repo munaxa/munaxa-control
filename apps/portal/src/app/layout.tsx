@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 
 import { corporateBrand } from '@munaxa/ui';
 
+import { SoftLinks } from '../components/soft-links';
+
 import './globals.css';
 
 export const metadata: Metadata = {
@@ -20,7 +22,10 @@ export const dynamic = 'force-dynamic';
 export default function RootLayout({ children }: { children: ReactNode }): ReactNode {
   return (
     <html lang="en" dir="ltr">
-      <body className="bg-background text-foreground">{children}</body>
+      <body className="bg-background text-foreground">
+        {children}
+        <SoftLinks />
+      </body>
     </html>
   );
 }

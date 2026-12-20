@@ -15,6 +15,7 @@ import { conflict, invalid, notFound } from '../core/errors';
 import { newId } from '../core/ids';
 import { PrismaService, type Transaction } from '../core/prisma.service';
 import type { Product } from '../core/products';
+import { DeletionsService } from '../deletions/deletions.service';
 import { snapshotOf, type SubscriptionWithTerms } from '../entitlements/snapshot';
 
 const DAY = 86_400_000;
@@ -97,7 +98,8 @@ function addPeriod(from: Date, version: PlanVersion): Date | null {
  * is in the `WHERE` clause, so two operators acting at once cannot both succeed.
  *
  * Nothing here deletes anything. Expiry, suspension and cancellation change a status; the
- * customer's records live in the product and this service never reaches them.
+ * customer's records live in the product and this service never reaches them. A cancellation of a
+ * cloud tenant schedules its product to delete them 90 days later (`deletions/`).
  */
 @Injectable()
 export class SubscriptionsService {
@@ -105,6 +107,7 @@ export class SubscriptionsService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(DeletionsService) private readonly deletions: DeletionsService,
   ) {}
 
   list(query: {
@@ -202,6 +205,8 @@ export class SubscriptionsService {
     if (tenant === null) throw notFound('The tenant');
     if (tenant.customer.status !== 'ACTIVE')
       throw conflict('CUSTOMER_CLOSED', 'A closed customer cannot be sold a subscription.');
+    // A scheduled deletion stops; a tenant whose data is gone is refused.
+    await this.deletions.beforeNewSubscriptionIn(tx, tenant.id, requestId);
     const version = await this.sellable(
       tx,
       input.planVersionId,
@@ -369,6 +374,15 @@ export class SubscriptionsService {
         },
         requestId,
       );
+      if (request.event === LifecycleEvent.CANCEL) {
+        await this.deletions.scheduleIn(
+          tx,
+          current.tenantLinkId,
+          now,
+          actorOf(principal),
+          requestId,
+        );
+      }
       return id;
     });
   }

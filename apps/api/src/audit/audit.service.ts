@@ -25,6 +25,18 @@ export const AuditAction = {
   PAYMENT_RECORDED: 'control.subscription.payment_recorded',
   PAYMENT_SCHEDULE_SET: 'control.subscription.payment_schedule_set',
   SETUP_FILE_DOWNLOADED: 'control.licence.setup_file_downloaded',
+  DATA_DELETION_SCHEDULED: 'control.data_deletion.scheduled',
+  DATA_DELETION_STOPPED: 'control.data_deletion.stopped',
+  DATA_DELETION_REMINDED: 'control.data_deletion.reminded',
+  DATA_DELETION_REMINDER_FAILED: 'control.data_deletion.reminder_failed',
+  DATA_DELETION_HELD: 'control.data_deletion.held',
+  DATA_DELETION_RELEASED: 'control.data_deletion.released',
+  DATA_DELETION_BROUGHT_FORWARD: 'control.data_deletion.brought_forward',
+  DATA_DELETION_EARLY_UNDONE: 'control.data_deletion.early_undone',
+  DATA_DELETION_TOLD: 'control.data_deletion.told',
+  DATA_DELETION_HANDED_OUT: 'control.data_deletion.handed_out',
+  DATA_DELETION_COMPLETED: 'control.data_deletion.completed',
+  DATA_DELETION_FAILED: 'control.data_deletion.failed',
 } as const;
 export type AuditAction = (typeof AuditAction)[keyof typeof AuditAction];
 

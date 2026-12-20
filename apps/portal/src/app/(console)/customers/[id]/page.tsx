@@ -38,6 +38,7 @@ import { accessToken, operatorFrom } from '@/lib/session';
 import type {
   AuditEvent,
   CustomerDetail,
+  DataDeletion,
   Deployment,
   Onboarding,
   Plan,
@@ -49,11 +50,16 @@ import {
   activateCode,
   changePlanTo,
   createSubscription,
+  deleteDataNow,
+  markDeletionTold,
   editCustomer,
   endApp,
   extendTerm,
+  holdDeletion,
   linkTenant,
   moveServer,
+  releaseDeletion,
+  undoDeleteDataNow,
   resumeSubscription,
   retryNewSchool,
   setCustomerStatus,
@@ -108,11 +114,12 @@ export default async function CustomerPage({
   const operator = operatorFrom((await accessToken()) ?? '');
   const can = (permission: string) => operator?.permissions.has(permission) === true;
   const canAudit = can('control:audit:read');
-  const [customer, deployments, plans, onboardings, history] = await Promise.all([
+  const [customer, deployments, plans, onboardings, deletions, history] = await Promise.all([
     apiGet<CustomerDetail>(`/admin/customers/${id}`, `/customers/${id}`),
     apiGet<Deployment[]>('/admin/deployments'),
     apiGet<Plan[]>('/admin/plans'),
     apiGet<{ items: Onboarding[] }>(`/admin/onboardings?customerId=${id}&limit=50`),
+    apiGet<{ items: DataDeletion[] }>(`/admin/deletions?customerId=${id}&limit=50`),
     canAudit
       ? apiGet<AuditEvent[]>(`/admin/audit?customerId=${id}&limit=12`)
       : Promise.resolve([] as AuditEvent[]),
@@ -253,6 +260,7 @@ export default async function CustomerPage({
             choices={choices}
             cards={changeCardsFor(plans, tenant)}
             detail={details.find((d) => d.tenant.id === tenant.id)}
+            deletion={deletions.items.find((d) => d.tenantLinkId === tenant.id)}
             organisation={organisation}
             now={now}
             back={back}
@@ -391,6 +399,7 @@ function AppCard({
   choices,
   cards,
   detail,
+  deletion,
   organisation,
   now,
   back,
@@ -402,6 +411,8 @@ function AppCard({
   cards: readonly PlanCard[];
   /** The live subscription with its licences (own server only). */
   detail: SubscriptionDetail | undefined;
+  /** When this app's data is deleted, once it was cancelled in the cloud. */
+  deletion: DataDeletion | undefined;
   organisation: string | undefined;
   now: Date;
   back: string;
@@ -423,11 +434,19 @@ function AppCard({
   const paused = live?.status === 'SUSPENDED';
   const hidden =
     live === undefined ? null : { subscriptionId: live.id, version: live.version, back };
+  // A deletion still counts only for an ended app (a STOPPED one was overtaken by a new sale).
+  const gone = live === undefined && deletion !== undefined && deletion.status !== 'STOPPED';
   const pill =
     live === undefined
-      ? ended !== undefined
-        ? { tone: 'muted' as const, text: 'Ended for good' }
-        : { tone: 'muted' as const, text: 'No subscription' }
+      ? gone && deletion.status === 'DONE'
+        ? { tone: 'muted' as const, text: 'Data deleted' }
+        : gone && deletion.status === 'DELETING'
+          ? { tone: 'danger' as const, text: 'Deleting data' }
+          : gone
+            ? { tone: 'warning' as const, text: 'Export only' }
+            : ended !== undefined
+              ? { tone: 'muted' as const, text: 'Ended for good' }
+              : { tone: 'muted' as const, text: 'No subscription' }
       : paused
         ? { tone: 'danger' as const, text: 'Paused' }
         : daysLate !== null && live.status !== 'TRIAL'
@@ -586,15 +605,18 @@ function AppCard({
           {
             id: 'end',
             label: 'End this app',
-            hint: 'For good. They keep read access and can export.',
+            hint: own
+              ? 'For good. They keep read access and can export.'
+              : 'For good. They can export for 90 days, then the data is deleted.',
             destructive: true,
             dialog: {
               title: `End this app: ${who}`,
-              description:
-                'The subscription ends for good: they can still sign in, read and export what they have, but cannot change anything. Nothing is deleted. To stop for a while, use Pause instead.',
+              description: own
+                ? 'The subscription ends for good: they can still sign in, read and export what they have, but cannot change anything. Their data stays on their server. To stop for a while, use Pause instead.'
+                : 'The subscription ends for good: for 90 days they can still sign in to export what they have, but cannot change anything. Then their data in this app is deleted for good (terms of use). Reminders go to the customer email 30 and 7 days before. Starting a new subscription before then keeps everything. To stop for a while, use Pause instead.',
               action: endApp,
               confirmLabel: 'End this app',
-              hidden,
+              hidden: { ...hidden, own: String(own) },
               body: (
                 <Field label="Why (kept in History)" htmlFor={`end-${tenant.id}`} required>
                   <Textarea
@@ -674,11 +696,20 @@ function AppCard({
             )}
           </dl>
         )}
-        {ended !== undefined && (
+        {ended !== undefined && !gone && (
           <p className="text-sm text-muted-foreground">
             {ended.planVersion.plan.name}, ended {longDate(ended.cancelledAt ?? ended.expiresAt)}.
             They can still read and export what they have.
           </p>
+        )}
+        {ended !== undefined && gone && (
+          <DeletionNotice
+            deletion={deletion}
+            plan={ended.planVersion.plan.name}
+            who={who}
+            back={back}
+            canWrite={can.write}
+          />
         )}
 
         {hidden !== null && live !== undefined && active && (
@@ -845,6 +876,187 @@ function AppCard({
 }
 
 /** The plans to change to, as cards to pick one of (Change plan). */
+/**
+ * An ended cloud app: until when they can export, when the data is deleted, and the two decisions
+ * an operator can make about it (terms of use, section 3).
+ */
+function DeletionNotice({
+  deletion,
+  plan,
+  who,
+  back,
+  canWrite,
+}: {
+  deletion: DataDeletion;
+  plan: string;
+  who: string;
+  back: string;
+  canWrite: boolean;
+}): ReactNode {
+  const hidden = { deletionId: deletion.id, version: deletion.version, back };
+  const reminders = [
+    deletion.reminded30At !== null ? `30 days before (${longDate(deletion.reminded30At)})` : null,
+    deletion.reminded7At !== null ? `7 days before (${longDate(deletion.reminded7At)})` : null,
+  ].filter((r): r is string => r !== null);
+  const tell: MenuEntry = {
+    id: 'told',
+    label: 'We told them another way',
+    hint: 'No email reached them: nothing is deleted until you say',
+    dialog: {
+      title: `We told them another way: ${who}`,
+      description:
+        'Their data is deleted only after they were told. Say how and when you told them; it is then deleted at least 7 days from today.',
+      action: markDeletionTold,
+      confirmLabel: 'Record',
+      hidden,
+      body: (
+        <Field label="How and when (kept in History)" htmlFor={`told-${deletion.id}`} required>
+          <Textarea
+            id={`told-${deletion.id}`}
+            name="how"
+            rows={2}
+            required
+            minLength={3}
+            maxLength={500}
+          />
+        </Field>
+      ),
+    },
+  };
+  const undo: MenuEntry = {
+    id: 'undo-early',
+    label: 'Undo early deletion',
+    hint: `Back to ${longDate(deletion.previousDueAt ?? deletion.dueAt)}`,
+    dialog: {
+      title: `Undo early deletion: ${who}`,
+      description: `Their data is then deleted on ${longDate(deletion.previousDueAt ?? deletion.dueAt)} instead.`,
+      action: undoDeleteDataNow,
+      confirmLabel: 'Undo',
+      hidden,
+    },
+  };
+  const untold = deletion.reminded7At === null && deletion.toldAt === null;
+  const entries: MenuEntry[] =
+    !canWrite || deletion.status !== 'SCHEDULED'
+      ? []
+      : deletion.hold
+        ? [
+            {
+              id: 'release',
+              label: 'Stop keeping the data',
+              hint: 'It is then deleted on its date',
+              dialog: {
+                title: `Stop keeping the data: ${who}`,
+                description: `Kept because: ${deletion.holdReason ?? ''}. Once you stop keeping it, the data is deleted on ${longDate(deletion.dueAt)}, or straight away if that date has passed.`,
+                action: releaseDeletion,
+                confirmLabel: 'Stop keeping',
+                hidden,
+              },
+            },
+          ]
+        : [
+            ...(deletion.previousDueAt !== null ? [undo] : []),
+            ...(untold ? [tell] : []),
+            {
+              id: 'hold',
+              label: 'Keep the data',
+              hint: 'The law requires it, or a legal claim is open',
+              dialog: {
+                title: `Keep the data: ${who}`,
+                description:
+                  'Nothing is deleted while it is kept. Use this only while the law requires the data or a legal claim is open, and stop keeping it when that ends.',
+                action: holdDeletion,
+                confirmLabel: 'Keep the data',
+                hidden,
+                body: (
+                  <Field label="Why (kept in History)" htmlFor={`hold-${deletion.id}`} required>
+                    <Textarea
+                      id={`hold-${deletion.id}`}
+                      name="reason"
+                      rows={2}
+                      required
+                      minLength={3}
+                      maxLength={500}
+                    />
+                  </Field>
+                ),
+              },
+            },
+            {
+              id: 'delete-now',
+              label: 'Delete the data early',
+              hint: 'Only when the customer asked in writing',
+              destructive: true,
+              dialog: {
+                title: `Delete the data early: ${who}`,
+                description:
+                  'The app deletes all of their data in 48 hours, instead of on the date, and the customer is emailed now. Until then you can undo it; after that it cannot be undone. Do it only when the customer asked in writing.',
+                action: deleteDataNow,
+                confirmLabel: 'Delete the data',
+                hidden,
+                body: (
+                  <Field
+                    label="Their request (date, who asked, kept in History)"
+                    htmlFor={`early-${deletion.id}`}
+                    required
+                  >
+                    <Textarea
+                      id={`early-${deletion.id}`}
+                      name="reason"
+                      rows={2}
+                      required
+                      minLength={3}
+                      maxLength={500}
+                    />
+                  </Field>
+                ),
+              },
+            },
+          ];
+  return (
+    <div className="flex flex-col gap-2 text-sm">
+      <p className="text-muted-foreground">
+        {plan}, ended {longDate(deletion.cancelledAt)}.{' '}
+        {deletion.status === 'DONE'
+          ? `Their data was deleted on ${longDate(deletion.completedAt)}.${
+              deletion.organisationResult === 'left'
+                ? ' Their sign-in organisation was kept: another app or Munaxa still uses it.'
+                : ''
+            }`
+          : deletion.status === 'DELETING'
+            ? 'The app is deleting their data now.'
+            : deletion.hold
+              ? `Export only. Kept past ${longDate(deletion.dueAt)}: ${deletion.holdReason ?? ''}.`
+              : `Export only until ${longDate(deletion.dueAt)}; then their data is deleted.`}
+      </p>
+      {deletion.status === 'SCHEDULED' && reminders.length > 0 && (
+        <p className="text-muted-foreground">Reminder emailed {reminders.join(' and ')}.</p>
+      )}
+      {deletion.status === 'SCHEDULED' && deletion.reminderFailure !== null && untold && (
+        <Alert tone="warning">
+          Reminder not sent: {deletion.reminderFailure}. Nothing is deleted until they are told: add
+          a customer email, or tell them another way and record it under Their data.
+        </Alert>
+      )}
+      {deletion.status === 'SCHEDULED' && deletion.toldAt !== null && (
+        <p className="text-muted-foreground">
+          Told another way on {longDate(deletion.toldAt)}: {deletion.toldHow ?? ''}.
+        </p>
+      )}
+      {deletion.status === 'DELETING' && deletion.failure !== null && (
+        <Alert tone="danger">
+          The app could not delete it yet: {deletion.failure}. It tries again.
+        </Alert>
+      )}
+      {entries.length > 0 && (
+        <div>
+          <MoreMenu label="Their data" size="md" variant="secondary" entries={entries} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PlanCards({ cards, name }: { cards: readonly PlanCard[]; name: string }): ReactNode {
   return (
     <fieldset className="grid gap-3 md:grid-cols-2">

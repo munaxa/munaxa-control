@@ -98,10 +98,20 @@ versions) is in the database.
 `node apps/api/dist/sweep.js` records the status moves term dates have already made (trial ended,
 term ended, grace ended) in the subscription history. Products never depend on it — each snapshot's
 status is computed from dates at the moment it is served — but the portal's lists, reports and the
-audit trail do. It also deletes idempotency records older than `IDEMPOTENCY_RETENTION_HOURS`
+audit trail do. It schedules the data deletion of cancelled cloud tenants not yet scheduled, stops
+schedules a new subscription overtook, and emails the reminders due 30 and 7 days before a deletion
+(`CONTROL_EMAIL_TRANSPORT`; with `none` nothing is sent and the portal shows each customer who was
+not told). It also deletes idempotency records older than `IDEMPOTENCY_RETENTION_HOURS`
 (ADR-0004). Run it **hourly** from the platform scheduler (a cron job or scheduled task with the
 API's image and environment); it is idempotent and safe to overlap. It exits non-zero on failure:
 alert on that.
+
+### Email
+
+`CONTROL_EMAIL_TRANSPORT=resend` with `CONTROL_EMAIL_FROM` (an address on the verified sending
+domain, e.g. `no-reply@notify.munaxa.com`), `CONTROL_EMAIL_FROM_NAME` (default `Munaxa`) and
+`CONTROL_EMAIL_RESEND_API_KEY` from the secret bundle, never the plain environment. The default,
+`none`, sends nothing. Only the sweep sends email; the API process never does.
 
 ## The portal
 

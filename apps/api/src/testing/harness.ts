@@ -11,6 +11,7 @@ import { AppModule } from '../app.module';
 import type { CredentialDelivery } from '../catalogue/credential-delivery';
 import { loadEnvironment, type Environment } from '../config/environment';
 import type { Clock } from '../core/clock';
+import type { Mailer } from '../deletions/mailer';
 import { ControlPermission } from '../auth/permissions';
 import { configureApplication } from '../setup';
 
@@ -73,7 +74,7 @@ export interface Harness {
 
 export async function startHarness(
   overrides: Readonly<Record<string, string>> = {},
-  options: { readonly credentialDelivery?: CredentialDelivery } = {},
+  options: { readonly credentialDelivery?: CredentialDelivery; readonly mailer?: Mailer } = {},
 ): Promise<Harness> {
   const url = process.env['TEST_DATABASE_URL'];
   const ownerUrl = process.env['TEST_DATABASE_MIGRATION_URL'];
@@ -153,7 +154,14 @@ export async function startHarness(
 
   const module = await Test.createTestingModule({
     imports: [
-      AppModule.with(environment, clock, undefined, accessKeys, options.credentialDelivery),
+      AppModule.with(
+        environment,
+        clock,
+        undefined,
+        accessKeys,
+        options.credentialDelivery,
+        options.mailer,
+      ),
     ],
   }).compile();
   const app = module.createNestApplication({ logger: false });
@@ -186,7 +194,7 @@ export async function startHarness(
     accessToken,
     reset: async () => {
       await owner.$executeRawUnsafe(
-        'TRUNCATE audit_event, usage_report, tenant_onboarding, tenant_sighting, licence, installation, subscription_event, subscription, plan_version, plan, tenant_link, service_credential, product_deployment, customer, idempotency_record RESTART IDENTITY CASCADE',
+        'TRUNCATE tenant_deletion, audit_event, usage_report, tenant_onboarding, tenant_sighting, licence, installation, subscription_event, subscription, plan_version, plan, tenant_link, service_credential, product_deployment, customer, idempotency_record RESTART IDENTITY CASCADE',
       );
       clock.set(new Date('2026-11-01T09:00:00.000Z'));
     },

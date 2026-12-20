@@ -512,8 +512,9 @@ export const setPaymentSchedule = action(async (data, key) => {
 });
 
 /**
- * "End this app": the subscription is cancelled for good. The customer keeps read access and can
- * export; nothing is deleted. Always with a reason, kept in History.
+ * "End this app": the subscription is cancelled for good. The customer keeps export-only access;
+ * in the cloud its data is deleted 90 days later (terms of use, section 3), on its own server
+ * nothing is deleted. Always with a reason, kept in History.
  */
 export const endApp = action(async (data, key) => {
   const id = required(data, 'subscriptionId');
@@ -526,7 +527,79 @@ export const endApp = action(async (data, key) => {
     key,
   );
   revalidatePath(backTo(data));
-  return { message: 'Ended. They can still read and export what they have.' };
+  return {
+    message:
+      formString(data, 'own') === 'true'
+        ? 'Ended. They can still read and export what they have.'
+        : 'Ended. They can export for 90 days; then their data is deleted. Reminders go to the customer email 30 and 7 days before.',
+  };
+});
+
+// --- Data after cancelling (terms of use, section 3) ------------------------------------------
+
+/** "Keep the data": the law requires it, or a legal claim is open. Nothing is deleted until released. */
+export const holdDeletion = action(async (data, key) => {
+  const reason = required(data, 'reason');
+  if (reason.length < 3) throw new FormInputError('Say why, in a few words.');
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/hold`,
+    { reason, expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Kept. Nothing is deleted until you stop keeping it.' };
+});
+
+export const releaseDeletion = action(async (data, key) => {
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/release`,
+    { expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'No longer kept. The data is deleted on its date.' };
+});
+
+/** "Delete the data early": the customer asked in writing. Waits 48 hours, can be undone. */
+export const deleteDataNow = action(async (data, key) => {
+  const reason = required(data, 'reason');
+  if (reason.length < 3) throw new FormInputError('Say which letter or email asked for it.');
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/delete-now`,
+    { reason, expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Their data is deleted in 48 hours. The customer was emailed.' };
+});
+
+/** "Undo early deletion": the old date comes back. */
+export const undoDeleteDataNow = action(async (data, key) => {
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/undo-delete-now`,
+    { expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Undone. Their data keeps its old date.' };
+});
+
+/** "We told them another way": no email reached them. */
+export const markDeletionTold = action(async (data, key) => {
+  const how = required(data, 'how');
+  if (how.length < 3) throw new FormInputError('Say how and when you told them.');
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/told`,
+    { how, expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Recorded. Their data is deleted at least 7 days from today.' };
 });
 
 /**

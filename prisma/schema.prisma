@@ -31,6 +31,7 @@ model Customer {
 
   tenants     TenantLink[]
   onboardings TenantOnboarding[]
+  deletions   TenantDeletion[]
 
   @@index([name], map: "ix_customer_name")
   @@map("customer")
@@ -49,6 +50,7 @@ model ProductDeployment {
   tenants     TenantLink[]
   sightings   TenantSighting[]
   onboardings TenantOnboarding[]
+  deletions   TenantDeletion[]
 
   @@unique([product, name], map: "uq_deployment_product_name")
   @@map("product_deployment")
@@ -146,6 +148,7 @@ model TenantLink {
   installations Installation[]
   usage         UsageReport[]
   onboardings   TenantOnboarding[]
+  deletion      TenantDeletion?
 
   @@unique([product, tenantRef], map: "uq_tenant_product_ref")
   @@index([customerId], map: "ix_tenant_customer")
@@ -381,4 +384,53 @@ model IdempotencyRecord {
   @@id([actor, key])
   @@index([createdAt], map: "ix_idempotency_created")
   @@map("idempotency_record")
+}
+
+/// When a cancelled cloud tenant's data is deleted (migration 20261220100000_tenant_deletion).
+/// `SCHEDULED`, `STOPPED` (a new subscription came first), `DELETING` (handed to the deployment)
+/// or `DONE`. Never deleted itself.
+model TenantDeletion {
+  id              String    @id @db.Uuid
+  tenantLinkId    String    @unique(map: "uq_tenant_deletion_tenant") @map("tenant_link_id") @db.Uuid
+  customerId      String    @map("customer_id") @db.Uuid
+  product         String
+  deploymentId    String    @map("deployment_id") @db.Uuid
+  tenantRef       String    @map("tenant_ref")
+  /// The cancellation the 90 days count from.
+  cancelledAt     DateTime  @map("cancelled_at") @db.Timestamptz(6)
+  dueAt           DateTime  @map("due_at") @db.Timestamptz(6)
+  status          String    @default("SCHEDULED")
+  /// Kept past `dueAt` (law or legal claim); never handed out while set.
+  hold            Boolean   @default(false)
+  holdReason      String?   @map("hold_reason")
+  reminded30At    DateTime? @map("reminded_30_at") @db.Timestamptz(6)
+  reminded7At     DateTime? @map("reminded_7_at") @db.Timestamptz(6)
+  /// Why the last reminder could not be sent (no contact email, mail refused).
+  reminderFailure String?   @map("reminder_failure")
+  /// Set when the customer asked in writing for deletion before the 90 days end.
+  earlyReason     String?   @map("early_reason")
+  /// The date before a delete-now, so it can be undone while the 48 hours run.
+  previousDueAt   DateTime? @map("previous_due_at") @db.Timestamptz(6)
+  /// An operator told the customer another way (no email, or it failed): who, when and how.
+  toldAt          DateTime? @map("told_at") @db.Timestamptz(6)
+  toldBy          String?   @map("told_by")
+  toldHow         String?   @map("told_how")
+  /// What Identity did with the customer's sign-in organisation, as the deployment reported it.
+  organisationResult String? @map("organisation_result")
+  handedAt        DateTime? @map("handed_at") @db.Timestamptz(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
+  failure         String?
+  attempts        Int       @default(0)
+  version         Int       @default(1)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy       String    @map("created_by")
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  tenant     TenantLink        @relation(fields: [tenantLinkId], references: [id], onDelete: Restrict, map: "fk_tenant_deletion_tenant")
+  customer   Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict, map: "fk_tenant_deletion_customer")
+  deployment ProductDeployment @relation(fields: [deploymentId], references: [id], onDelete: Restrict, map: "fk_tenant_deletion_deployment")
+
+  @@index([deploymentId, status, dueAt], map: "ix_tenant_deletion_due")
+  @@index([customerId], map: "ix_tenant_deletion_customer")
+  @@map("tenant_deletion")
 }

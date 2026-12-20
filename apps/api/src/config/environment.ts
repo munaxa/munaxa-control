@@ -108,6 +108,16 @@ const schema = z.object({
    */
   CONTROL_CREDENTIAL_DELIVERY: z.string().default('[]'),
 
+  /**
+   * The emails Control sends itself (today: reminders before a cancelled customer's data is
+   * deleted, `deletions/`). `none` sends nothing, and the portal shows who was not told; `resend`
+   * sends through Resend from a verified sender, with the API key from the secret bundle.
+   */
+  CONTROL_EMAIL_TRANSPORT: z.enum(['none', 'resend']).default('none'),
+  CONTROL_EMAIL_FROM: z.string().email().optional(),
+  CONTROL_EMAIL_FROM_NAME: z.string().trim().min(1).max(64).default('Munaxa'),
+  CONTROL_EMAIL_RESEND_API_KEY: z.string().min(1).optional(),
+
   /** How long a product may reuse an entitlement answer (`Cache-Control: max-age`). */
   ENTITLEMENT_CACHE_SECONDS: z.coerce.number().int().min(0).max(300).default(30),
   /** How long an `Idempotency-Key` answer is replayed. */
@@ -374,6 +384,18 @@ export function loadEnvironment(
   }
 
   const credentialDelivery = parseDeliveryTargets(raw.CONTROL_CREDENTIAL_DELIVERY, issues);
+
+  if (raw.CONTROL_EMAIL_TRANSPORT === 'resend') {
+    if (raw.CONTROL_EMAIL_FROM === undefined) {
+      issues.push('CONTROL_EMAIL_FROM: required when CONTROL_EMAIL_TRANSPORT=resend.');
+    }
+    if (raw.CONTROL_EMAIL_RESEND_API_KEY === undefined) {
+      issues.push('CONTROL_EMAIL_RESEND_API_KEY: required when CONTROL_EMAIL_TRANSPORT=resend.');
+    }
+  }
+  if (/[<>"\\\r\n]/.test(raw.CONTROL_EMAIL_FROM_NAME)) {
+    issues.push('CONTROL_EMAIL_FROM_NAME: no quotes, angle brackets, backslashes or line breaks.');
+  }
 
   if (issues.length > 0) throw new ConfigurationError(issues);
   return Object.freeze({

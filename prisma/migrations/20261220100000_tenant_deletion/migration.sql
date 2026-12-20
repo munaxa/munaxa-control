@@ -12,6 +12,11 @@
 --              be sold a subscription.
 --   DONE       the deployment reported the tenant's data deleted.
 --
+-- Nothing is handed out until the customer was told: the 7-day reminder was sent (`reminded_7_at`),
+-- or an operator recorded telling them another way (`told_at`; review M-3). A delete-now waits 48
+-- hours and can be undone in that time (`previous_due_at`; review M-4). `organisation_result` is
+-- what Identity did with the customer's sign-in organisation, as the deployment reported it.
+--
 -- `hold` keeps a tenant's data past `due_at` while the law requires it or a legal claim is open;
 -- nothing is handed out while it is set. Own-server tenants never get a row: their data is theirs.
 --
@@ -32,6 +37,11 @@ CREATE TABLE "tenant_deletion" (
   "reminded_7_at"    TIMESTAMPTZ(6),
   "reminder_failure" TEXT,
   "early_reason"     TEXT,
+  "previous_due_at"  TIMESTAMPTZ(6),
+  "told_at"          TIMESTAMPTZ(6),
+  "told_by"          TEXT,
+  "told_how"         TEXT,
+  "organisation_result" TEXT,
   "handed_at"        TIMESTAMPTZ(6),
   "completed_at"     TIMESTAMPTZ(6),
   "failure"          TEXT,
@@ -46,6 +56,11 @@ CREATE TABLE "tenant_deletion" (
     CHECK ("status" IN ('SCHEDULED', 'STOPPED', 'DELETING', 'DONE')),
   CONSTRAINT "ck_tenant_deletion_hold_reason"
     CHECK (NOT "hold" OR "hold_reason" IS NOT NULL),
+  CONSTRAINT "ck_tenant_deletion_told"
+    CHECK (("told_at" IS NULL) = ("told_by" IS NULL) AND ("told_at" IS NULL) = ("told_how" IS NULL)),
+  CONSTRAINT "ck_tenant_deletion_organisation"
+    CHECK ("organisation_result" IS NULL
+           OR "organisation_result" IN ('erased', 'closed', 'left', 'gone', 'none', 'not-ours')),
   CONSTRAINT "ck_tenant_deletion_completed"
     CHECK (("status" = 'DONE') = ("completed_at" IS NOT NULL)),
   CONSTRAINT "fk_tenant_deletion_tenant"

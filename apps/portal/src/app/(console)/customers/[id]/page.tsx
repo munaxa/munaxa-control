@@ -51,6 +51,7 @@ import {
   changePlanTo,
   createSubscription,
   deleteDataNow,
+  markDeletionTold,
   editCustomer,
   endApp,
   extendTerm,
@@ -58,6 +59,7 @@ import {
   linkTenant,
   moveServer,
   releaseDeletion,
+  undoDeleteDataNow,
   resumeSubscription,
   retryNewSchool,
   setCustomerStatus,
@@ -896,6 +898,44 @@ function DeletionNotice({
     deletion.reminded30At !== null ? `30 days before (${longDate(deletion.reminded30At)})` : null,
     deletion.reminded7At !== null ? `7 days before (${longDate(deletion.reminded7At)})` : null,
   ].filter((r): r is string => r !== null);
+  const tell: MenuEntry = {
+    id: 'told',
+    label: 'We told them another way',
+    hint: 'No email reached them: nothing is deleted until you say',
+    dialog: {
+      title: `We told them another way: ${who}`,
+      description:
+        'Their data is deleted only after they were told. Say how and when you told them; it is then deleted at least 7 days from today.',
+      action: markDeletionTold,
+      confirmLabel: 'Record',
+      hidden,
+      body: (
+        <Field label="How and when (kept in History)" htmlFor={`told-${deletion.id}`} required>
+          <Textarea
+            id={`told-${deletion.id}`}
+            name="how"
+            rows={2}
+            required
+            minLength={3}
+            maxLength={500}
+          />
+        </Field>
+      ),
+    },
+  };
+  const undo: MenuEntry = {
+    id: 'undo-early',
+    label: 'Undo early deletion',
+    hint: `Back to ${longDate(deletion.previousDueAt ?? deletion.dueAt)}`,
+    dialog: {
+      title: `Undo early deletion: ${who}`,
+      description: `Their data is then deleted on ${longDate(deletion.previousDueAt ?? deletion.dueAt)} instead.`,
+      action: undoDeleteDataNow,
+      confirmLabel: 'Undo',
+      hidden,
+    },
+  };
+  const untold = deletion.reminded7At === null && deletion.toldAt === null;
   const entries: MenuEntry[] =
     !canWrite || deletion.status !== 'SCHEDULED'
       ? []
@@ -915,6 +955,8 @@ function DeletionNotice({
             },
           ]
         : [
+            ...(deletion.previousDueAt !== null ? [undo] : []),
+            ...(untold ? [tell] : []),
             {
               id: 'hold',
               label: 'Keep the data',
@@ -942,13 +984,13 @@ function DeletionNotice({
             },
             {
               id: 'delete-now',
-              label: 'Delete the data now',
+              label: 'Delete the data early',
               hint: 'Only when the customer asked in writing',
               destructive: true,
               dialog: {
-                title: `Delete the data now: ${who}`,
+                title: `Delete the data early: ${who}`,
                 description:
-                  'The app deletes all of their data within a few minutes, instead of on the date. This cannot be undone. Do it only when the customer asked in writing.',
+                  'The app deletes all of their data in 48 hours, instead of on the date, and the customer is emailed now. Until then you can undo it; after that it cannot be undone. Do it only when the customer asked in writing.',
                 action: deleteDataNow,
                 confirmLabel: 'Delete the data',
                 hidden,
@@ -976,7 +1018,11 @@ function DeletionNotice({
       <p className="text-muted-foreground">
         {plan}, ended {longDate(deletion.cancelledAt)}.{' '}
         {deletion.status === 'DONE'
-          ? `Their data was deleted on ${longDate(deletion.completedAt)}.`
+          ? `Their data was deleted on ${longDate(deletion.completedAt)}.${
+              deletion.organisationResult === 'left'
+                ? ' Their sign-in organisation was kept: another app or Munaxa still uses it.'
+                : ''
+            }`
           : deletion.status === 'DELETING'
             ? 'The app is deleting their data now.'
             : deletion.hold
@@ -986,11 +1032,16 @@ function DeletionNotice({
       {deletion.status === 'SCHEDULED' && reminders.length > 0 && (
         <p className="text-muted-foreground">Reminder emailed {reminders.join(' and ')}.</p>
       )}
-      {deletion.status === 'SCHEDULED' && deletion.reminderFailure !== null && (
+      {deletion.status === 'SCHEDULED' && deletion.reminderFailure !== null && untold && (
         <Alert tone="warning">
-          Reminder not sent: {deletion.reminderFailure}. Tell them another way, or add a customer
-          email.
+          Reminder not sent: {deletion.reminderFailure}. Nothing is deleted until they are told: add
+          a customer email, or tell them another way and record it under Their data.
         </Alert>
+      )}
+      {deletion.status === 'SCHEDULED' && deletion.toldAt !== null && (
+        <p className="text-muted-foreground">
+          Told another way on {longDate(deletion.toldAt)}: {deletion.toldHow ?? ''}.
+        </p>
       )}
       {deletion.status === 'DELETING' && deletion.failure !== null && (
         <Alert tone="danger">

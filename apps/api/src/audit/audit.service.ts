@@ -32,6 +32,8 @@ export const AuditAction = {
   DATA_DELETION_HELD: 'control.data_deletion.held',
   DATA_DELETION_RELEASED: 'control.data_deletion.released',
   DATA_DELETION_BROUGHT_FORWARD: 'control.data_deletion.brought_forward',
+  DATA_DELETION_EARLY_UNDONE: 'control.data_deletion.early_undone',
+  DATA_DELETION_TOLD: 'control.data_deletion.told',
   DATA_DELETION_HANDED_OUT: 'control.data_deletion.handed_out',
   DATA_DELETION_COMPLETED: 'control.data_deletion.completed',
   DATA_DELETION_FAILED: 'control.data_deletion.failed',

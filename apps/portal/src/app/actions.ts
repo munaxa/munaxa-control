@@ -562,7 +562,7 @@ export const releaseDeletion = action(async (data, key) => {
   return { message: 'No longer kept. The data is deleted on its date.' };
 });
 
-/** "Delete the data now": the customer asked in writing. Cannot be undone. */
+/** "Delete the data early": the customer asked in writing. Waits 48 hours, can be undone. */
 export const deleteDataNow = action(async (data, key) => {
   const reason = required(data, 'reason');
   if (reason.length < 3) throw new FormInputError('Say which letter or email asked for it.');
@@ -573,7 +573,33 @@ export const deleteDataNow = action(async (data, key) => {
     key,
   );
   revalidatePath(backTo(data));
-  return { message: 'The app deletes their data within the next few minutes.' };
+  return { message: 'Their data is deleted in 48 hours. The customer was emailed.' };
+});
+
+/** "Undo early deletion": the old date comes back. */
+export const undoDeleteDataNow = action(async (data, key) => {
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/undo-delete-now`,
+    { expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Undone. Their data keeps its old date.' };
+});
+
+/** "We told them another way": no email reached them. */
+export const markDeletionTold = action(async (data, key) => {
+  const how = required(data, 'how');
+  if (how.length < 3) throw new FormInputError('Say how and when you told them.');
+  await apiSend(
+    'POST',
+    `/admin/deletions/${required(data, 'deletionId')}/told`,
+    { how, expectedVersion: Number(required(data, 'version')) },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Recorded. Their data is deleted at least 7 days from today.' };
 });
 
 /**

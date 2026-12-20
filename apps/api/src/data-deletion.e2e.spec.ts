@@ -155,14 +155,14 @@ describe('cancelling a cloud app', () => {
     await sweep(); // idempotent
     expect(mailer.sent).toHaveLength(1);
 
-    h.clock.advanceDays(23);
+    h.clock.advanceDays(22);
     await sweep();
     expect(mailer.sent).toHaveLength(2);
     const [reminded] = await deletions();
     expect(reminded!.reminded30At).not.toBeNull();
     expect(reminded!.reminded7At).not.toBeNull();
 
-    h.clock.advanceDays(6);
+    h.clock.advanceDays(7);
     const due = await call<{ items: { id: string; tenantId: string }[] }>(
       'get',
       '/products/work/deletions',
@@ -298,7 +298,7 @@ describe('reminders', () => {
 
 describe('operators', () => {
   it('can hold the data past its date, and release it', async () => {
-    const c = await cloudCustomer('work');
+    const c = await cloudCustomer('work', { contactEmail: 'owner@petra.example' });
     await cancel(c.sub);
     const [row] = await deletions();
     const held = await call<Deletion>('post', `/admin/deletions/${row!.id}/hold`, {
@@ -318,14 +318,22 @@ describe('operators', () => {
       .send({ reason: 'customer asked', expectedVersion: held.version })
       .expect(409);
     await call('post', `/admin/deletions/${row!.id}/release`, { expectedVersion: held.version });
+    // Told first (the 7-day notice, sent now that it is released), then 7 days later handed out.
+    await sweep();
+    expect((await deletions())[0]!.reminded7At).not.toBeNull();
+    expect(
+      (await call<{ items: unknown[] }>('get', '/products/work/deletions', undefined, c.dep.token))
+        .items,
+    ).toEqual([]);
+    h.clock.advanceDays(7);
     expect(
       (await call<{ items: unknown[] }>('get', '/products/work/deletions', undefined, c.dep.token))
         .items,
     ).toHaveLength(1);
   });
 
-  it('can bring the deletion forward when the customer asks in writing, with both rights', async () => {
-    const c = await cloudCustomer('docs');
+  it('brings the deletion forward 48 hours, emails the customer, and can be undone meanwhile', async () => {
+    const c = await cloudCustomer('docs', { contactEmail: 'owner@petra.example' });
     await cancel(c.sub);
     const [row] = await deletions();
     await h.http
@@ -333,17 +341,35 @@ describe('operators', () => {
       .set(admin(['control:customers:read', 'control:subscriptions:write']))
       .send({ reason: 'letter of 20 Dec', expectedVersion: row!.version })
       .expect(403);
+    const early = await call<Deletion & { previousDueAt: string | null }>(
+      'post',
+      `/admin/deletions/${row!.id}/delete-now`,
+      { reason: 'letter of 20 Dec', expectedVersion: row!.version },
+    );
+    expect(new Date(early.dueAt).getTime()).toBe(h.clock.now().getTime() + 2 * DAY);
+    expect(early.previousDueAt).toBe(row!.dueAt);
+    expect(early.reminded7At).not.toBeNull();
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]!.subject).toContain('as you asked');
+
+    // Nothing for the deployment inside the 48 hours; undone, the old date is back.
+    const pending = () =>
+      call<{ items: unknown[] }>('get', '/products/docs/deletions', undefined, c.dep.token);
+    expect((await pending()).items).toEqual([]);
+    const undone = await call<Deletion>('post', `/admin/deletions/${row!.id}/undo-delete-now`, {
+      expectedVersion: early.version,
+    });
+    expect(undone.dueAt).toBe(row!.dueAt);
+    h.clock.advanceDays(3);
+    expect((await pending()).items).toEqual([]);
+
+    // Asked again: handed out once the 48 hours are over.
     await call('post', `/admin/deletions/${row!.id}/delete-now`, {
       reason: 'letter of 20 Dec',
-      expectedVersion: row!.version,
+      expectedVersion: undone.version,
     });
-    const items = await call<{ items: unknown[] }>(
-      'get',
-      '/products/docs/deletions',
-      undefined,
-      c.dep.token,
-    );
-    expect(items.items).toHaveLength(1);
+    h.clock.advanceDays(2);
+    expect((await pending()).items).toHaveLength(1);
     const audit = await h.owner.auditEvent.findMany({
       where: { action: { startsWith: 'control.data_deletion' } },
       orderBy: { id: 'asc' },
@@ -351,8 +377,78 @@ describe('operators', () => {
     expect(audit.map((a) => a.action)).toEqual([
       'control.data_deletion.scheduled',
       'control.data_deletion.brought_forward',
+      'control.data_deletion.reminded',
+      'control.data_deletion.early_undone',
+      'control.data_deletion.brought_forward',
+      'control.data_deletion.reminded',
       'control.data_deletion.handed_out',
     ]);
+  });
+
+  it('hands nothing out until the customer was told, by email or as an operator records', async () => {
+    const c = await cloudCustomer('work');
+    await cancel(c.sub);
+    h.clock.advanceDays(120);
+    await sweep();
+    const pending = () =>
+      call<{ items: unknown[] }>('get', '/products/work/deletions', undefined, c.dep.token);
+    expect((await pending()).items).toEqual([]);
+    const [row] = await deletions();
+    expect(row!.reminderFailure).toBe('the customer has no contact email');
+
+    const told = await call<Deletion & { toldAt: string | null }>(
+      'post',
+      `/admin/deletions/${row!.id}/told`,
+      { how: 'phoned the owner on 20 Dec', expectedVersion: row!.version },
+    );
+    expect(told.toldAt).not.toBeNull();
+    expect(new Date(told.dueAt).getTime()).toBe(h.clock.now().getTime() + 7 * DAY);
+    expect((await pending()).items).toEqual([]);
+    h.clock.advanceDays(7);
+    expect((await pending()).items).toHaveLength(1);
+  });
+
+  it('signs a deletion approval for an organisation Control set up, and records what Identity did', async () => {
+    const c = await cloudCustomer('work', { contactEmail: 'owner@petra.example' });
+    // As if "New customer" had set the tenant up, with its Identity organisation.
+    await h.owner.$executeRawUnsafe(
+      `INSERT INTO tenant_onboarding (id, customer_id, product, deployment_id, tenant_slug,
+         display_name, organisation, status, tenant_link_id, created_by, updated_at, completed_at)
+       SELECT gen_random_uuid(), customer_id, product, deployment_id, 'petra', display_name,
+         'petra-trading', 'DONE', id, 'test', now(), now()
+         FROM tenant_link WHERE id = '${c.tenantLinkId}'`,
+    );
+    await cancel(c.sub);
+    h.clock.advanceDays(83);
+    await sweep();
+    h.clock.advanceDays(7);
+    const due = await call<{ items: { id: string; approval?: string }[] }>(
+      'get',
+      '/products/work/deletions',
+      undefined,
+      c.dep.token,
+    );
+    const approval = due.items[0]!.approval!;
+    const claims = JSON.parse(
+      Buffer.from(approval.split('.')[1]!, 'base64url').toString(),
+    ) as Record<string, unknown>;
+    expect(claims).toMatchObject({
+      typ: 'munaxa-organisation-deletion',
+      iss: 'munaxa-control',
+      aud: 'munaxa-identity',
+      org: 'petra-trading',
+      product: 'work',
+      jti: due.items[0]!.id,
+    });
+    expect((claims['exp'] as number) - (claims['iat'] as number)).toBe(3_600);
+
+    const done = await call<Deletion & { organisationResult: string | null }>(
+      'post',
+      `/products/work/deletions/${due.items[0]!.id}`,
+      { outcome: 'done', organisation: 'left' },
+      c.dep.token,
+    );
+    expect(done.organisationResult).toBe('left');
   });
 
   it('cannot be reached by a product credential', async () => {

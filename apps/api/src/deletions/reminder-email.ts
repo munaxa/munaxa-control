@@ -85,3 +85,39 @@ export function reminderEmail(input: {
   ].join('');
   return { to: input.to, subject, text, html };
 }
+
+/**
+ * Sent at once when the customer asked in writing for its data to be deleted early: the date, and
+ * how to stop it if the request was not theirs (review M-4).
+ */
+export function earlyDeletionEmail(input: {
+  readonly to: string;
+  readonly customerName: string;
+  readonly product: string;
+  readonly dueAt: Date;
+}): OutgoingEmail {
+  const app = APP_NAMES[input.product] ?? 'Munaxa';
+  const date = dates(input.dueAt);
+  const subject = `${app}: your data will be deleted on ${date.en}, as you asked`;
+  const en = [
+    `Hello ${input.customerName},`,
+    `As your organization asked, we will delete its data from ${app} on ${date.en}. After that it cannot be recovered.`,
+    `If you did not ask for this, or want to export anything first, reply to this email or write to info@munaxa.com before ${date.en} and we will stop it.`,
+    `Terms of use: https://www.munaxa.com/terms`,
+  ];
+  const ar = [
+    `مرحبًا ${input.customerName}،`,
+    `بناءً على طلب مؤسستكم، سنحذف بياناتها من ${app} بتاريخ ${date.ar}. بعد ذلك لا يمكن استرجاعها.`,
+    `إذا لم تطلبوا ذلك، أو أردتم تصدير شيء أولًا، ردّوا على هذا البريد أو راسلوا info@munaxa.com قبل ${date.ar} وسنوقف الحذف.`,
+  ];
+  const text = [...en, '', '---', '', ...ar].join('\n\n');
+  const html = [
+    '<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937">',
+    ...en.map((p) => `<p>${escape(p)}</p>`),
+    '<hr style="border:none;border-top:1px solid #e5e7eb;margin:24px 0">',
+    '<div dir="rtl" lang="ar" style="text-align:right">',
+    ...ar.map((p) => `<p>${escape(p)}</p>`),
+    '</div></div>',
+  ].join('');
+  return { to: input.to, subject, text, html };
+}

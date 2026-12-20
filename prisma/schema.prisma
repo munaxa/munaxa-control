@@ -409,6 +409,14 @@ model TenantDeletion {
   reminderFailure String?   @map("reminder_failure")
   /// Set when the customer asked in writing for deletion before the 90 days end.
   earlyReason     String?   @map("early_reason")
+  /// The date before a delete-now, so it can be undone while the 48 hours run.
+  previousDueAt   DateTime? @map("previous_due_at") @db.Timestamptz(6)
+  /// An operator told the customer another way (no email, or it failed): who, when and how.
+  toldAt          DateTime? @map("told_at") @db.Timestamptz(6)
+  toldBy          String?   @map("told_by")
+  toldHow         String?   @map("told_how")
+  /// What Identity did with the customer's sign-in organisation, as the deployment reported it.
+  organisationResult String? @map("organisation_result")
   handedAt        DateTime? @map("handed_at") @db.Timestamptz(6)
   completedAt     DateTime? @map("completed_at") @db.Timestamptz(6)
   failure         String?

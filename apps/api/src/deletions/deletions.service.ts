@@ -7,8 +7,9 @@ import { CLOCK, type Clock } from '../core/clock';
 import { conflict, notFound } from '../core/errors';
 import { newId } from '../core/ids';
 import { PrismaService, type Transaction } from '../core/prisma.service';
+import { LICENCE_SIGNER, type LicenceSigner } from '../licensing/licence-signer';
 import { MAILER, type Mailer } from './mailer';
-import { reminderEmail } from './reminder-email';
+import { earlyDeletionEmail, reminderEmail } from './reminder-email';
 
 const DAY = 86_400_000;
 /** How long a cancelled cloud customer can sign in to export (terms of use, section 3). */
@@ -19,7 +20,23 @@ export const EXPORT_DAYS = 90;
  */
 export const MIN_NOTICE_DAYS = 30;
 const REMINDERS = [30, 7] as const;
+/** The last notice before a deletion: nothing is deleted sooner than this after it (review M-3). */
+const LAST_NOTICE_DAYS = 7;
+/** A delete-now waits this long, and can be undone meanwhile (review M-4). */
+export const EARLY_WAIT_HOURS = 48;
+/** How long a signed deletion approval lasts: the deployment fetches a fresh one each pass. */
+export const DELETION_APPROVAL_SECONDS = 60 * 60;
 const PAGE = 20;
+/** What a deployment may say Identity did with the customer's sign-in organisation. */
+export const ORGANISATION_RESULTS = [
+  'erased',
+  'closed',
+  'left',
+  'gone',
+  'none',
+  'not-ours',
+] as const;
+export type OrganisationResult = (typeof ORGANISATION_RESULTS)[number];
 
 const SYSTEM = { kind: 'SYSTEM', name: 'data-deletion' } as const;
 
@@ -53,6 +70,7 @@ export class DeletionsService {
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(MAILER) private readonly mailer: Mailer,
+    @Inject(LICENCE_SIGNER) private readonly signer: LicenceSigner,
   ) {}
 
   /** The date a cancellation made now (or `cancelledAt`) is deleted on. */
@@ -111,6 +129,10 @@ export class DeletionsService {
           reminded7At: null,
           reminderFailure: null,
           earlyReason: null,
+          previousDueAt: null,
+          toldAt: null,
+          toldBy: null,
+          toldHow: null,
           version: { increment: 1 },
         },
       });
@@ -181,7 +203,7 @@ export class DeletionsService {
       },
       include: {
         deletion: true,
-        subscriptions: { orderBy: { cancelledAt: 'desc' }, take: 1 },
+        subscriptions: { orderBy: { cancelledAt: { sort: 'desc', nulls: 'last' } }, take: 1 },
       },
     });
     for (const tenant of unscheduled) {
@@ -215,11 +237,14 @@ export class DeletionsService {
   private async remind(now: Date): Promise<{ reminded: number; failures: number }> {
     let reminded = 0;
     let failures = 0;
+    // Past-due rows too: one that was never told (no email, or it failed) is told first and then
+    // waits the last notice's 7 days (review M-3).
     const due = await this.prisma.tenantDeletion.findMany({
       where: {
         status: 'SCHEDULED',
         hold: false,
-        dueAt: { gt: now, lte: new Date(now.getTime() + REMINDERS[0] * DAY) },
+        toldAt: null,
+        dueAt: { lte: new Date(now.getTime() + REMINDERS[0] * DAY) },
         OR: [{ reminded30At: null }, { reminded7At: null }],
       },
       include: { customer: true },
@@ -227,9 +252,9 @@ export class DeletionsService {
     for (const row of due) {
       const msLeft = row.dueAt.getTime() - now.getTime();
       // The 7-day reminder once within 7 days; otherwise the 30-day one. A row scheduled inside 7
-      // days (asked to be deleted early) gets only the 7-day one.
+      // days gets only the 7-day one, and its date moves to 7 days after it is sent.
       const which: 30 | 7 | null =
-        msLeft <= 7 * DAY
+        msLeft <= LAST_NOTICE_DAYS * DAY
           ? row.reminded7At === null
             ? 7
             : null
@@ -237,32 +262,26 @@ export class DeletionsService {
             ? 30
             : null;
       if (which === null) continue;
-      const to = row.customer.contactEmail;
-      const failure =
-        to === null || to.trim() === ''
-          ? 'the customer has no contact email'
-          : await this.mailer.send(
-              reminderEmail({
-                to,
-                customerName: row.customer.legalName ?? row.customer.name,
-                product: row.product,
-                dueAt: row.dueAt,
-                daysLeft: which,
-              }),
-            );
-      await this.prisma.$transaction(async (tx) => {
+      const dueAt =
+        which === 7
+          ? new Date(Math.max(row.dueAt.getTime(), now.getTime() + LAST_NOTICE_DAYS * DAY))
+          : row.dueAt;
+      const failure = await this.tell(row, (to, customerName) =>
+        reminderEmail({ to, customerName, product: row.product, dueAt, daysLeft: which }),
+      );
+      const recorded = await this.prisma.$transaction(async (tx) => {
         const { count } = await tx.tenantDeletion.updateMany({
           where: { id: row.id, version: row.version, status: 'SCHEDULED' },
           data:
             failure === null
               ? {
-                  ...(which === 30 ? { reminded30At: now } : { reminded7At: now }),
+                  ...(which === 30 ? { reminded30At: now } : { reminded7At: now, dueAt }),
                   reminderFailure: null,
                   version: { increment: 1 },
                 }
               : { reminderFailure: failure, version: { increment: 1 } },
         });
-        if (count === 0) return;
+        if (count === 0) return false;
         await this.audit.record(tx, SYSTEM, {
           action:
             failure === null
@@ -273,11 +292,13 @@ export class DeletionsService {
           product: row.product,
           payload: {
             daysBefore: which,
-            dueAt: row.dueAt.toISOString(),
+            dueAt: dueAt.toISOString(),
             ...(failure !== null && { reason: failure }),
           },
         });
+        return true;
       });
+      if (!recorded) continue;
       if (failure === null) reminded += 1;
       else {
         failures += 1;
@@ -285,6 +306,18 @@ export class DeletionsService {
       }
     }
     return { reminded, failures };
+  }
+
+  /** Emails the customer's contact; `null` once sent, otherwise why not. */
+  private async tell(
+    row: DeletionRow & {
+      customer: { contactEmail: string | null; legalName: string | null; name: string };
+    },
+    email: (to: string, customerName: string) => Parameters<Mailer['send']>[0],
+  ): Promise<string | null> {
+    const to = row.customer.contactEmail;
+    if (to === null || to.trim() === '') return 'the customer has no contact email';
+    return this.mailer.send(email(to, row.customer.legalName ?? row.customer.name));
   }
 
   /**
@@ -301,18 +334,60 @@ export class DeletionsService {
         status: { in: ['SCHEDULED', 'DELETING'] },
         hold: false,
         dueAt: { lte: now },
+        // Only once the customer was told (review M-3).
+        OR: [{ reminded7At: { not: null } }, { toldAt: { not: null } }],
       },
       orderBy: { dueAt: 'asc' },
       take: PAGE,
     });
-    const items: { id: string; tenantId: string; dueAt: string }[] = [];
+    const items: { id: string; tenantId: string; dueAt: string; approval?: string }[] = [];
     for (const row of rows) {
       const handed =
         row.status === 'DELETING' ? row : await this.handOut(service, row).catch(() => null);
       if (handed === null) continue;
-      items.push({ id: row.id, tenantId: row.tenantRef, dueAt: row.dueAt.toISOString() });
+      const approval = await this.approval(row).catch((error: unknown) => {
+        this.logger.warn(`deletion approval not signed for ${row.id}: ${String(error)}`);
+        return null;
+      });
+      items.push({
+        id: row.id,
+        tenantId: row.tenantRef,
+        dueAt: row.dueAt.toISOString(),
+        ...(approval !== null && { approval }),
+      });
     }
     return items;
+  }
+
+  /**
+   * Munaxa Control's approval for the deployment to remove the customer's Identity organisation
+   * (review M-1): a compact JWS signed with the licence key, like the onboarding approval, naming
+   * the organisation this tenant was set up with, the product and this deletion (its `jti`), and
+   * expiring within the hour. `null` for a tenant Control did not set up (no organisation known):
+   * its organisation is then left as it is.
+   */
+  private async approval(row: DeletionRow): Promise<string | null> {
+    const onboarding = await this.prisma.tenantOnboarding.findFirst({
+      where: { tenantLinkId: row.tenantLinkId, status: 'DONE' },
+      select: { organisation: true },
+    });
+    if (onboarding === null) return null;
+    const now = Math.floor(this.clock.now().getTime() / 1_000);
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const body = encode({
+      typ: 'munaxa-organisation-deletion',
+      iss: 'munaxa-control',
+      aud: 'munaxa-identity',
+      org: onboarding.organisation,
+      product: row.product,
+      jti: row.id,
+      iat: now,
+      exp: now + DELETION_APPROVAL_SECONDS,
+    });
+    return this.signer.sign((signer) => {
+      const head = encode({ alg: signer.algorithm, typ: 'JWT', kid: this.signer.kid });
+      return `${head}.${body}.${signer.sign(`${head}.${body}`).value}`;
+    });
   }
 
   private handOut(service: ServicePrincipal, row: DeletionRow) {
@@ -343,7 +418,9 @@ export class DeletionsService {
     service: ServicePrincipal,
     product: string,
     id: string,
-    report: { outcome: 'done' } | { outcome: 'failed'; reason: string },
+    report:
+      | { outcome: 'done'; organisation?: OrganisationResult | undefined }
+      | { outcome: 'failed'; reason: string },
     requestId?: string,
   ) {
     if (product !== service.product) throw notFound('The product');
@@ -364,7 +441,13 @@ export class DeletionsService {
         where: { id },
         data:
           report.outcome === 'done'
-            ? { status: 'DONE', completedAt: now, failure: null, version: { increment: 1 } }
+            ? {
+                status: 'DONE',
+                completedAt: now,
+                failure: null,
+                organisationResult: report.organisation ?? null,
+                version: { increment: 1 },
+              }
             : {
                 failure: report.reason,
                 attempts: { increment: 1 },
@@ -385,6 +468,8 @@ export class DeletionsService {
           payload: {
             deletionId: id,
             ...(report.outcome === 'failed' && { reason: report.reason }),
+            ...(report.outcome === 'done' &&
+              report.organisation !== undefined && { organisation: report.organisation }),
           },
         },
         requestId,
@@ -460,15 +545,22 @@ export class DeletionsService {
     });
   }
 
-  /** The customer asked in writing for its data to be deleted now (terms of use, section 3). */
-  deleteNow(
+  /**
+   * The customer asked in writing for its data to be deleted before the 90 days end (terms of use,
+   * section 3). It is not immediate (review M-4): the date moves to {@link EARLY_WAIT_HOURS} hours
+   * from now, the customer is emailed at once, and {@link undoDeleteNow} puts the old date back
+   * until then.
+   */
+  async deleteNow(
     operator: OperatorPrincipal,
     id: string,
     reason: string,
     expectedVersion: number,
     requestId?: string,
   ) {
-    return this.change(operator, id, expectedVersion, requestId, (row) => {
+    const now = this.clock.now();
+    const dueAt = new Date(now.getTime() + EARLY_WAIT_HOURS * 3_600_000);
+    await this.change(operator, id, expectedVersion, requestId, (row) => {
       if (row.status !== 'SCHEDULED') {
         throw conflict(
           'DELETION_NOT_SCHEDULED',
@@ -478,11 +570,98 @@ export class DeletionsService {
       if (row.hold) {
         throw conflict('DELETION_HELD', 'Release the hold before deleting this data.');
       }
-      const now = this.clock.now();
+      if (row.dueAt <= dueAt) {
+        throw conflict('DELETION_ALREADY_SOON', 'This data is already deleted within 48 hours.');
+      }
       return {
-        data: { dueAt: now, earlyReason: reason },
+        data: { dueAt, previousDueAt: row.previousDueAt ?? row.dueAt, earlyReason: reason },
         action: AuditAction.DATA_DELETION_BROUGHT_FORWARD,
-        payload: { reason, from: row.dueAt.toISOString(), to: now.toISOString() },
+        payload: { reason, from: row.dueAt.toISOString(), to: dueAt.toISOString() },
+      };
+    });
+    // The notice is the last one: it is recorded as the 7-day reminder, so nothing waits on it.
+    const row = await this.prisma.tenantDeletion.findUniqueOrThrow({
+      where: { id },
+      include: { customer: true },
+    });
+    const failure = await this.tell(row, (to, customerName) =>
+      earlyDeletionEmail({ to, customerName, product: row.product, dueAt }),
+    );
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.tenantDeletion.updateMany({
+        where: { id, version: row.version },
+        data:
+          failure === null
+            ? { reminded7At: now, reminderFailure: null, version: { increment: 1 } }
+            : { reminderFailure: failure, version: { increment: 1 } },
+      });
+      await this.audit.record(
+        tx,
+        SYSTEM,
+        {
+          action:
+            failure === null
+              ? AuditAction.DATA_DELETION_REMINDED
+              : AuditAction.DATA_DELETION_REMINDER_FAILED,
+          customerId: row.customerId,
+          tenantLinkId: row.tenantLinkId,
+          product: row.product,
+          payload: {
+            early: true,
+            dueAt: dueAt.toISOString(),
+            ...(failure !== null && { reason: failure }),
+          },
+        },
+        requestId,
+      );
+      return tx.tenantDeletion.findUniqueOrThrow({ where: { id } });
+    });
+    return this.view(updated);
+  }
+
+  /** Puts back the date a delete-now replaced, while the deletion is still waiting. */
+  undoDeleteNow(
+    operator: OperatorPrincipal,
+    id: string,
+    expectedVersion: number,
+    requestId?: string,
+  ) {
+    return this.change(operator, id, expectedVersion, requestId, (row) => {
+      if (row.status !== 'SCHEDULED' || row.previousDueAt === null) {
+        throw conflict(
+          'DELETION_NOT_EARLY',
+          'This deletion was not brought forward, or has started.',
+        );
+      }
+      return {
+        data: { dueAt: row.previousDueAt, previousDueAt: null, earlyReason: null },
+        action: AuditAction.DATA_DELETION_EARLY_UNDONE,
+        payload: { from: row.dueAt.toISOString(), to: row.previousDueAt.toISOString() },
+      };
+    });
+  }
+
+  /**
+   * The customer was told another way (no contact email, or the email failed): an operator records
+   * who, how and when (review M-3). The deletion then waits at least 7 more days.
+   */
+  markTold(
+    operator: OperatorPrincipal,
+    id: string,
+    how: string,
+    expectedVersion: number,
+    requestId?: string,
+  ) {
+    return this.change(operator, id, expectedVersion, requestId, (row) => {
+      if (row.status !== 'SCHEDULED') {
+        throw conflict('DELETION_NOT_SCHEDULED', 'Only a scheduled deletion can be marked told.');
+      }
+      const now = this.clock.now();
+      const dueAt = new Date(Math.max(row.dueAt.getTime(), now.getTime() + LAST_NOTICE_DAYS * DAY));
+      return {
+        data: { toldAt: now, toldBy: operator.subject, toldHow: how, dueAt },
+        action: AuditAction.DATA_DELETION_TOLD,
+        payload: { how, dueAt: dueAt.toISOString() },
       };
     });
   }
@@ -546,6 +725,10 @@ export class DeletionsService {
       reminded7At: row.reminded7At?.toISOString() ?? null,
       reminderFailure: row.reminderFailure,
       earlyReason: row.earlyReason,
+      previousDueAt: row.previousDueAt?.toISOString() ?? null,
+      toldAt: row.toldAt?.toISOString() ?? null,
+      toldHow: row.toldHow,
+      organisationResult: row.organisationResult,
       handedAt: row.handedAt?.toISOString() ?? null,
       completedAt: row.completedAt?.toISOString() ?? null,
       failure: row.failure,

@@ -179,15 +179,25 @@ cancellation (never sooner than 30 days from the day it is scheduled). Meanwhile
 `CANCELLED` (export-only) and the customer's contact email gets a reminder 30 and 7 days before.
 
 The deployment asks, with its own credential, which of **its own** tenants are due:
-`200 { "items": [ { "id", "tenantId", "dueAt" } ] }`, at most 20, oldest first. A tenant is handed
-out once its date has passed, only while it is not held and has no live subscription, and from then
-on it can never be sold again (`409 TENANT_DATA_DELETED`). It is listed until reported. The
-deployment deletes that tenant's data and reports:
+`200 { "items": [ { "id", "tenantId", "dueAt", "approval"? } ] }`, at most 20, oldest first. A
+tenant is handed out once its date has passed, only once the customer was told (the 7-day reminder
+was sent, or an operator recorded telling them another way; a 7-day reminder sent late moves the
+date to 7 days after it), only while it is not held and has no live subscription, and from then on
+it can never be sold again (`409 TENANT_DATA_DELETED`). It is listed until reported.
+
+`approval`, for a tenant Control set up (New customer), is a compact JWS signed with the licence key
+(`typ: munaxa-organisation-deletion`, `org`: its Identity organisation, `product`, `jti`: this
+deletion's id, one hour): the deployment passes it to Identity's
+`POST /api/auth/oidc/organisations/close`, which removes nothing without it. The deployment deletes
+that tenant's data and reports:
 
 ```json
-{ "outcome": "done" }
+{ "outcome": "done", "organisation": "erased | closed | left | gone | none | not-ours" }
 { "outcome": "failed", "reason": "short text, no personal data" }
 ```
+
+`organisation` (optional) is what Identity did with the sign-in organisation; `left` means it was
+kept because another product or Munaxa still uses it.
 
 `done` is final (repeating it is answered the same); `failed` keeps it listed for the next attempt.
 `404` for another deployment's tenant or another product. Own-server tenants are never listed.
@@ -290,7 +300,12 @@ status allows are accepted (`INVALID_TRANSITION` otherwise).
   data past its date while the law requires it or a legal claim is open. Nothing is handed out
   while held. `POST /admin/deletions/{id}/release` `{ expectedVersion }` ends it.
 - `POST /admin/deletions/{id}/delete-now` `{ reason, expectedVersion }` (`subscriptions:write` and
-  `customers:write`): the customer asked in writing; the date becomes now. Refused while held.
+  `customers:write`): the customer asked in writing; the date becomes 48 hours from now and the
+  customer is emailed at once. Refused while held. `POST /admin/deletions/{id}/undo-delete-now`
+  `{ expectedVersion }` (`subscriptions:write`) puts the old date back while it waits.
+- `POST /admin/deletions/{id}/told` `{ how, expectedVersion }` (`subscriptions:write`): no email
+  reached the customer and an operator told them another way; nothing is handed out before this or
+  the 7-day reminder, and the date becomes at least 7 days from now.
 
 Every step is in the audit trail (`control.data_deletion.*`). Control's own rows (customer, tenant,
 subscriptions, this schedule) are never deleted: they are Munaxa's record of what was sold.

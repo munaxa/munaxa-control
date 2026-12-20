@@ -221,6 +221,26 @@ export interface PaymentState {
   daysLate: number;
 }
 
+/** When a cancelled cloud app's data is deleted (`GET /admin/deletions`). */
+export interface DataDeletion {
+  id: string;
+  tenantLinkId: string;
+  customerId: string;
+  product: string;
+  status: 'SCHEDULED' | 'STOPPED' | 'DELETING' | 'DONE';
+  cancelledAt: string;
+  dueAt: string;
+  hold: boolean;
+  holdReason: string | null;
+  reminded30At: string | null;
+  reminded7At: string | null;
+  reminderFailure: string | null;
+  earlyReason: string | null;
+  completedAt: string | null;
+  failure: string | null;
+  version: number;
+}
+
 export interface Onboarding {
   id: string;
   product: string;

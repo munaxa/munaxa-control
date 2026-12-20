@@ -28,6 +28,12 @@ import { CustomersController } from './customers/customers.controller';
 import { CustomerSetupController } from './customers/customer-setup.controller';
 import { CustomerSetupService } from './customers/customer-setup.service';
 import { CustomersService } from './customers/customers.service';
+import {
+  DeletionsAdminController,
+  DeletionsProductsController,
+} from './deletions/deletions.controller';
+import { DeletionsService } from './deletions/deletions.service';
+import { MAILER, noMailer, resendMailer, type Mailer } from './deletions/mailer';
 import { TenantSightingsService } from './customers/tenant-sightings.service';
 import { EntitlementsService } from './entitlements/entitlements.service';
 import { ProductsController } from './entitlements/products.controller';
@@ -71,6 +77,7 @@ export class AppModule implements NestModule {
     licenceSigner?: LicenceSigner,
     accessKeys?: FetchAccessKeys,
     credentialDelivery?: CredentialDelivery,
+    mailer?: Mailer,
   ) {
     const access = environment.operatorAccess;
     return {
@@ -88,6 +95,8 @@ export class AppModule implements NestModule {
         ProductsController,
         OnboardingAdminController,
         OnboardingProductsController,
+        DeletionsAdminController,
+        DeletionsProductsController,
       ],
       providers: [
         { provide: ENVIRONMENT, useValue: environment },
@@ -112,8 +121,21 @@ export class AppModule implements NestModule {
                   ...(accessKeys !== undefined && { fetchKeys: accessKeys }),
                 }),
         },
+        {
+          provide: MAILER,
+          useValue:
+            mailer ??
+            (environment.CONTROL_EMAIL_TRANSPORT === 'resend'
+              ? resendMailer({
+                  apiKey: environment.CONTROL_EMAIL_RESEND_API_KEY!,
+                  from: environment.CONTROL_EMAIL_FROM!,
+                  fromName: environment.CONTROL_EMAIL_FROM_NAME,
+                })
+              : noMailer),
+        },
         PrismaService,
         AuditService,
+        DeletionsService,
         CustomersService,
         CustomerSetupService,
         TenantSightingsService,

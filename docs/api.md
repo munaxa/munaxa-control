@@ -171,6 +171,27 @@ until it is reported. `invitation` is one of `invited`, `reinvited`, `exists`, `
 `disabled`, `recently`, `refused`, `unavailable`; `reason` is an `UPPER_CASE` code, never text.
 `404` for another deployment's request or another product.
 
+### `GET /products/{product}/deletions` and `POST /products/{product}/deletions/{id}`
+
+Customer data after cancelling (terms of use section 3; owner decision 20 Dec 2026). A cloud
+tenant whose subscription is cancelled, with no new one, is scheduled for deletion 90 days after the
+cancellation (never sooner than 30 days from the day it is scheduled). Meanwhile its snapshot is
+`CANCELLED` (export-only) and the customer's contact email gets a reminder 30 and 7 days before.
+
+The deployment asks, with its own credential, which of **its own** tenants are due:
+`200 { "items": [ { "id", "tenantId", "dueAt" } ] }`, at most 20, oldest first. A tenant is handed
+out once its date has passed, only while it is not held and has no live subscription, and from then
+on it can never be sold again (`409 TENANT_DATA_DELETED`). It is listed until reported. The
+deployment deletes that tenant's data and reports:
+
+```json
+{ "outcome": "done" }
+{ "outcome": "failed", "reason": "short text, no personal data" }
+```
+
+`done` is final (repeating it is answered the same); `failed` keeps it listed for the next attempt.
+`404` for another deployment's tenant or another product. Own-server tenants are never listed.
+
 ## Operators
 
 Lists accept the paging parameters above. Every change is audited in the same transaction.
@@ -257,6 +278,22 @@ status allows are accepted (`INVALID_TRANSITION` otherwise).
 | `POST /admin/licences/{id}/revoke`              | licences:issue     | `reason`, `category` (`CONTRACT_ENDED`, `ISSUED_IN_ERROR`, `SUPERSEDED`, `KEY_COMPROMISE`). Final; refused for renewal, and named in the product's revocation list |
 | `GET /admin/products/{product}/revocation-list` | licences:issue     | The signed, cumulative revocation list (`mxr1`) for the product, audited. Deliver to offline installations as `LICENSE_REVOCATION_PATH`                            |
 | `GET /admin/licences/{id}/download`             | licences:issue     | the armoured `mxl1` licence file                                                                                                                                   |
+
+### Data after cancelling
+
+`GET /admin/deletions?status=&customerId=` (`customers:read`) lists the schedules: `status`
+`SCHEDULED`, `STOPPED` (a new subscription came first), `DELETING` (handed to the deployment) or
+`DONE`, with `dueAt`, the reminders sent (`reminded30At`, `reminded7At`), why one was not
+(`reminderFailure`: no contact email, mail refused) and the deployment's last `failure`.
+
+- `POST /admin/deletions/{id}/hold` `{ reason, expectedVersion }` (`subscriptions:write`): keep the
+  data past its date while the law requires it or a legal claim is open. Nothing is handed out
+  while held. `POST /admin/deletions/{id}/release` `{ expectedVersion }` ends it.
+- `POST /admin/deletions/{id}/delete-now` `{ reason, expectedVersion }` (`subscriptions:write` and
+  `customers:write`): the customer asked in writing; the date becomes now. Refused while held.
+
+Every step is in the audit trail (`control.data_deletion.*`). Control's own rows (customer, tenant,
+subscriptions, this schedule) are never deleted: they are Munaxa's record of what was sold.
 
 ### Reports and audit
 

@@ -333,17 +333,11 @@ export class OnboardingService {
           { field: 'existingOrganisation' },
         );
       }
-      const elsewhere = await tx.tenantOnboarding.findFirst({
-        where: { organisation, customerId: { not: customerId } },
-        select: { id: true },
-      });
-      if (elsewhere !== null) {
-        throw conflict(
-          'ORGANISATION_OF_ANOTHER_CUSTOMER',
-          "That organisation was asked for under another customer's name.",
-        );
-      }
     }
+    // Joined or new, never one another customer's request, app or reported organisation names:
+    // a new one Identity would refuse anyway, and its failed request would hold the name
+    // (security review of control#35, L-2).
+    await this.refuseIfElsewhere(tx, customerId, organisation);
 
     // Asked for already: said in words here, as the unique keys would (a race still meets them).
     const taken = await tx.tenantOnboarding.findFirst({
@@ -571,6 +565,8 @@ export class OnboardingService {
             start: row.start as 'TRIAL' | 'ACTIVE',
             paymentSchedule: (row.paymentSchedule as 'MONTHLY' | 'UPFRONT' | null) ?? undefined,
             contractMonths: row.contractMonths ?? undefined,
+            // Sold when the request was made; Save and sell or Stop selling since keeps it.
+            soldEarlier: true,
             reason: `New ${row.product} tenant ${row.tenantSlug} (${row.createdBy})`,
           },
           requestId,
@@ -629,6 +625,32 @@ export class OnboardingService {
   }
 
   /** The tenant, linked once to this request's customer and deployment, never moved. */
+  /** Refuses an organisation another customer's request, app or reported label already names. */
+  private async refuseIfElsewhere(
+    tx: Transaction,
+    customerId: string,
+    organisation: string,
+  ): Promise<void> {
+    const asked = await tx.tenantOnboarding.findFirst({
+      where: { organisation, customerId: { not: customerId } },
+      select: { id: true },
+    });
+    const named = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM tenant_link l
+      LEFT JOIN tenant_sighting s
+        ON s.product = l.product AND s.tenant_ref = l.tenant_ref AND s.deployment_id = l.deployment_id
+      WHERE l.customer_id <> ${customerId}::uuid
+        AND (lower(l.tenant_ref) = ${organisation}
+          OR lower(l.display_name) = ${organisation}
+          OR (l.product IN ('docs', 'work') AND lower(s.label) = ${organisation}))`;
+    if (asked !== null || Number(named[0]?.n ?? 0) > 0) {
+      throw conflict(
+        'ORGANISATION_OF_ANOTHER_CUSTOMER',
+        "That organisation belongs to another customer's apps.",
+      );
+    }
+  }
+
   private async linkOnce(
     service: ServicePrincipal,
     row: { customerId: string; deploymentId: string; displayName: string },

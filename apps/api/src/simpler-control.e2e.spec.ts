@@ -277,3 +277,120 @@ describe('Add an app to a customer, made in the cloud', () => {
     }
   });
 });
+
+describe('security review of control#35', () => {
+  it('L-1: a cloud setup still running keeps the terms it was sold, after Save and sell or Stop selling', async () => {
+    const work = await deployment('work');
+    const terms = await plan('work', {
+      billingPeriod: 'YEARLY',
+      priceMinor: 149_000,
+      currency: 'JOD',
+    });
+    const asked = await call<{ customerId: string; onboardings: { onboardingId: string }[] }>(
+      'post',
+      '/admin/customers/setup',
+      {
+        customer: { name: 'Petra' },
+        apps: [
+          {
+            product: 'work',
+            kind: 'NEW_CLOUD',
+            organisation: 'petra-logistics',
+            administrator: { email: 'admin@petra.example' },
+            plan: { planVersionId: terms.versionId, start: 'ACTIVE', contractMonths: 12 },
+          },
+        ],
+      },
+    );
+    // The plan changes, then goes off sale, while the cloud space is being made.
+    await call('post', `/admin/plans/${terms.planId}/sell`, {
+      features: [],
+      limits: {},
+      billingPeriod: 'YEARLY',
+      priceMinor: 159_000,
+      currency: 'JOD',
+    });
+    await call('post', `/admin/plans/${terms.planId}/stop-selling`);
+    await h.http
+      .post(`/api/v1/products/work/onboardings/${asked.onboardings[0]!.onboardingId}`)
+      .set(work.token)
+      .send({ outcome: 'done', tenantId: 'work-petra', invitation: 'invited' })
+      .expect(201);
+    const row = await h.owner.tenantOnboarding.findUniqueOrThrow({
+      where: { id: asked.onboardings[0]!.onboardingId },
+    });
+    expect(row.status).toBe('DONE');
+    const sub = await h.owner.subscription.findUniqueOrThrow({
+      where: { id: row.subscriptionId! },
+    });
+    expect(sub.planVersionId).toBe(terms.versionId);
+    // Selling those terms anew is still refused.
+    const refused = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({
+        customer: { name: 'Madaba Two' },
+        apps: [
+          {
+            product: 'work',
+            kind: 'OWN_SERVER',
+            plan: { planVersionId: terms.versionId, start: 'ACTIVE' },
+          },
+        ],
+      });
+    expect(refused.status).toBe(409);
+  });
+
+  it("L-2: a new organisation another customer's apps already use is refused before it is asked for", async () => {
+    const work = await deployment('work');
+    await deployment('docs');
+    const petra = await call<{ customerId: string; onboardings: { onboardingId: string }[] }>(
+      'post',
+      '/admin/customers/setup',
+      {
+        customer: { name: 'Petra' },
+        apps: [
+          {
+            product: 'work',
+            kind: 'NEW_CLOUD',
+            organisation: 'petra-logistics',
+            administrator: { email: 'admin@petra.example' },
+          },
+        ],
+      },
+    );
+    await h.http
+      .post(`/api/v1/products/work/onboardings/${petra.onboardings[0]!.onboardingId}`)
+      .set(work.token)
+      .send({ outcome: 'done', tenantId: 'work-petra', invitation: 'invited' })
+      .expect(201);
+    const stranger = await h.http
+      .post('/api/v1/admin/customers/setup')
+      .set(admin())
+      .send({
+        customer: { name: 'Madaba' },
+        apps: [
+          {
+            product: 'docs',
+            kind: 'NEW_CLOUD',
+            organisation: 'petra-logistics',
+            administrator: { email: 'admin@madaba.example' },
+          },
+        ],
+      });
+    expect(stranger.status).toBe(409);
+    expect(stranger.body.code).toBe('ORGANISATION_OF_ANOTHER_CUSTOMER');
+    // Nothing was held: the real owner still adds Docs to its own organisation.
+    await call('post', `/admin/customers/${petra.customerId}/apps`, {
+      apps: [
+        {
+          product: 'docs',
+          kind: 'NEW_CLOUD',
+          organisation: 'petra-logistics',
+          existingOrganisation: true,
+          administrator: { email: 'admin@petra.example' },
+        },
+      ],
+    });
+  });
+});

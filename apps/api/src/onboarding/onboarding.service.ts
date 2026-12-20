@@ -624,7 +624,6 @@ export class OnboardingService {
     return this.view(id);
   }
 
-  /** The tenant, linked once to this request's customer and deployment, never moved. */
   /** Refuses an organisation another customer's request, app or reported label already names. */
   private async refuseIfElsewhere(
     tx: Transaction,
@@ -651,6 +650,7 @@ export class OnboardingService {
     }
   }
 
+  /** The tenant, linked once to this request's customer and deployment, never moved. */
   private async linkOnce(
     service: ServicePrincipal,
     row: { customerId: string; deploymentId: string; displayName: string },

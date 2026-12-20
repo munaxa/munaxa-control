@@ -16,51 +16,31 @@ import {
   TopBar,
   UserMenu,
 } from '@munaxa/ui';
-import {
-  Building2,
-  ChartColumn,
-  CircleHelp,
-  FileKey,
-  House,
-  KeyRound,
-  Layers,
-  ScrollText,
-  Server,
-} from '@munaxa/icons';
+import { Building2, CircleHelp, House, Layers, ScrollText, Settings } from '@munaxa/icons';
 
 import { ProductMark } from './product-mark';
 
 export interface Destination {
   readonly href: string;
   readonly label: string;
-  readonly icon:
-    | 'home'
-    | 'customers'
-    | 'plans'
-    | 'subscriptions'
-    | 'deployments'
-    | 'own-server'
-    | 'reports'
-    | 'audit'
-    | 'help';
+  readonly icon: 'home' | 'customers' | 'plans' | 'audit' | 'settings' | 'help';
 }
 
-/** The rail in three plain groups (17 Dec 2026 mockups): every day, set up once, and records. */
+/**
+ * Six places (owner pick "Build all seven", 20 Dec 2026): the daily three, then the rest under
+ * More. All subscriptions, Reports and Own-server licences became chips on Customers.
+ */
 const GROUPS: readonly { id: string; title?: string; hrefs: readonly string[] }[] = [
-  { id: 'daily', hrefs: ['/', '/customers', '/own-server'] },
-  { id: 'setup', title: 'Set up once', hrefs: ['/plans', '/deployments'] },
-  { id: 'records', title: 'Records', hrefs: ['/subscriptions', '/reports', '/audit', '/help'] },
+  { id: 'daily', hrefs: ['/', '/customers', '/plans'] },
+  { id: 'more', title: 'More', hrefs: ['/audit', '/deployments', '/help'] },
 ];
 
 const ICONS = {
   home: <House aria-hidden />,
   customers: <Building2 aria-hidden />,
   plans: <Layers aria-hidden />,
-  subscriptions: <FileKey aria-hidden />,
-  deployments: <Server aria-hidden />,
-  'own-server': <KeyRound aria-hidden />,
-  reports: <ChartColumn aria-hidden />,
   audit: <ScrollText aria-hidden />,
+  settings: <Settings aria-hidden />,
   help: <CircleHelp aria-hidden />,
 } as const;
 

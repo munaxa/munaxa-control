@@ -9,7 +9,7 @@ const version = (overrides: Partial<PlanVersion>): PlanVersion => ({
   state: 'PUBLISHED',
   features: [],
   limits: {},
-  priceMinor: 2900,
+  priceMinor: 29_000,
   currency: 'JOD',
   billingPeriod: 'MONTHLY',
   trialDays: 14,
@@ -42,7 +42,7 @@ describe('the plan choices', () => {
         id: 'v1',
         product: 'docs',
         label: 'Docs Standard',
-        detail: '29.00 JOD a month · 14-day free trial',
+        detail: '29 JOD a month · 14-day free trial',
         trialDays: 14,
         paid: true,
       },
@@ -54,8 +54,8 @@ describe('the plan choices', () => {
       plan([version({}), version({ id: 'v2', version: 2, trialDays: 0, billingPeriod: null })]),
     ]).map((c) => [c.label, c.detail, c.paid]);
     expect(labels).toEqual([
-      ['Docs Standard (terms version 1)', '29.00 JOD a month · 14-day free trial', true],
-      ['Docs Standard (terms version 2)', '29.00 JOD', false],
+      ['Docs Standard (terms version 1)', '29 JOD a month · 14-day free trial', true],
+      ['Docs Standard (terms version 2)', '29 JOD', false],
     ]);
   });
 });

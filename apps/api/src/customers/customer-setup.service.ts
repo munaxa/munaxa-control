@@ -52,6 +52,11 @@ export type SetupApp =
       readonly kind: 'NEW_CLOUD';
       readonly deploymentId?: string | undefined;
       readonly organisation: string;
+      /**
+       * Joins the customer's own organisation, made earlier ("Add an app", 20 Dec 2026): one it
+       * already has in Docs or Work, or one Control made for it. Checked like a school's.
+       */
+      readonly existingOrganisation?: boolean | undefined;
       readonly displayName?: string | undefined;
       readonly administrator: SetupAdministrator;
       readonly plan?: SetupPlan | undefined;
@@ -195,8 +200,9 @@ export class CustomerSetupService {
           );
         }
         const school = app.product === 'school' ? app : null;
-        if (joins === null && school?.existingOrganisation === true) {
-          await this.checkOwnOrganisation(tx, customerId, school.organisation);
+        const joinsOwn = app.existingOrganisation === true;
+        if (joins === null && joinsOwn) {
+          await this.checkOwnOrganisation(tx, customerId, app.organisation);
         }
         const deploymentId = app.deploymentId ?? (await this.onlyDeployment(tx, app.product));
         const row = await this.onboarding.requestIn(
@@ -212,7 +218,7 @@ export class CustomerSetupService {
                 ? school.name
                 : (('displayName' in app ? app.displayName : undefined) ?? (await customerName())),
             organisation: joins !== null ? joins.organisation : asked,
-            existingOrganisation: joins !== null || school?.existingOrganisation === true,
+            existingOrganisation: joins !== null || joinsOwn,
             ...(joins !== null && { after: joins.onboardingId }),
             administrator: app.administrator,
             plan: app.plan,
@@ -350,12 +356,23 @@ export class CustomerSetupService {
       customerId: r.customerId,
       label: r.label.toLowerCase(),
     }));
-    const own = reported.filter((r) => r.customerId === customerId).map((r) => r.label);
+    // Also the organisation Control itself had made for this customer (a finished request that
+    // made a new one, not joined one): tied to the customer by Control's own record.
+    const made = await tx.tenantOnboarding.findMany({
+      where: { customerId, status: 'DONE', existingOrganisation: false },
+      select: { organisation: true },
+    });
+    const own = [
+      ...new Set([
+        ...reported.filter((r) => r.customerId === customerId).map((r) => r.label),
+        ...made.map((m) => m.organisation),
+      ]),
+    ];
     if (organisation === undefined || !own.includes(organisation)) {
       throw invalid(
         own.length === 0
-          ? "This customer's Docs and Work have reported no organisation name, so the school cannot join one; leave it to have its own."
-          : `The school can join only this customer's own organisation: ${own.join(', ')}.`,
+          ? 'This customer has no Munaxa organisation yet, so the app cannot join one; leave it to have its own.'
+          : `The app can join only this customer's own organisation: ${own.join(', ')}.`,
         { field: 'organisation' },
       );
     }

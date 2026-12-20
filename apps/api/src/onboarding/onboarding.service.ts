@@ -316,12 +316,17 @@ export class OnboardingService {
       // so it is approved only for a customer that already has Docs or Work (or asked for one in
       // this same setup), and never for an organisation another customer's request named
       // (security review of ADR-0011, finding 1).
+      // Or one Control itself had made for this customer by an earlier finished request (a School
+      // customer adding Work, 20 Dec 2026): Control's own record ties it to the customer.
       const products =
         input.after !== undefined
           ? 1
-          : await tx.tenantLink.count({
+          : (await tx.tenantLink.count({
               where: { customerId, product: { in: ['docs', 'work'] } },
-            });
+            })) +
+            (await tx.tenantOnboarding.count({
+              where: { customerId, organisation, status: 'DONE', existingOrganisation: false },
+            }));
       if (products === 0) {
         throw invalid(
           'This customer has no Docs or Work tenant, so it has no organisation to join yet.',

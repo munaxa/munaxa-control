@@ -10,10 +10,10 @@ const EVENT: Readonly<Record<string, string>> = {
   RENEW: 'renewed',
   SUSPEND: 'paused',
   REACTIVATE: 'resumed',
-  CANCEL: 'cancelled',
+  CANCEL: 'ended for good',
   EXPIRE: 'ended',
-  MARK_PAST_DUE: 'marked past due',
-  ENTER_GRACE: 'entered its grace days',
+  MARK_PAST_DUE: 'marked payment late',
+  ENTER_GRACE: 'payment late, days to pay started',
 };
 
 const text = (value: unknown): string | null => (typeof value === 'string' ? value : null);
@@ -55,7 +55,7 @@ export function historySentence(event: AuditEvent): string {
     case 'licensing.license.issued':
       return `${app}licence made`;
     case 'licensing.license.revoked':
-      return `${app}licence cancelled`;
+      return `${app}licence withdrawn`;
     case 'licensing.installation.registered':
       return `${app}server registered`;
     case 'control.licence.setup_file_downloaded':
@@ -68,6 +68,24 @@ export function historySentence(event: AuditEvent): string {
       return `${app}could not be made${text(p['failure']) === null ? '' : `: ${text(p['failure'])}`}`;
     case 'control.onboarding.retried':
       return `${app}asked again`;
+    case 'control.subscription.payment_schedule_set':
+      return `${app}now pays ${p['to'] === 'MONTHLY' ? 'every month' : 'all at once'}`;
+    case 'licensing.plan.published':
+      return 'Plan put on sale';
+    case 'licensing.plan.retired':
+      return 'Plan terms taken off sale';
+    case 'control.plan.created':
+      return 'Plan made';
+    case 'control.plan_version.drafted':
+      return 'Plan terms saved';
+    case 'control.deployment.created':
+      return `${app}app server added`;
+    case 'control.credential.issued':
+      return `${app}app server key made`;
+    case 'control.credential.revoked':
+      return `${app}app server key withdrawn`;
+    case 'licensing.installation.reactivated':
+      return `${app}server back in use`;
     default:
       return `${app}${event.action}`;
   }

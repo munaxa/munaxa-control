@@ -25,6 +25,7 @@ export function QuickAction({
   variant = 'outline',
   tone,
   hidden,
+  wide = false,
   children,
 }: {
   action: Action;
@@ -37,80 +38,130 @@ export function QuickAction({
   tone?: 'good' | 'bad';
   /** The values the action needs, sent as hidden fields. */
   hidden: Readonly<Record<string, string | number>>;
+  /** A wider dialog, for plan cards. */
+  wide?: boolean;
   /** Choices shown in the dialog (a length, a reason). */
   children?: ReactNode;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const [state, submit, pending] = useActionState(action, {});
-  const [key, setKey] = useState(() => crypto.randomUUID());
-  useEffect(() => {
-    if (state.message !== undefined && state.error === undefined) setKey(crypto.randomUUID());
-  }, [state]);
-  const done = state.message !== undefined && state.error === undefined;
   const toneClass =
     tone === 'good'
       ? 'border-green-200 bg-green-50 text-green-800 hover:bg-green-100'
       : tone === 'bad'
         ? 'border-red-200 bg-white text-red-700 hover:bg-red-50'
         : '';
-  const formId = `qa-${key}`;
   return (
     <>
       <Button size="sm" variant={variant} className={toneClass} onClick={() => setOpen(true)}>
         {label}
       </Button>
-      <Dialog
+      <ActionDialog
         open={open}
         onClose={() => setOpen(false)}
+        action={action}
         title={title}
         description={description}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setOpen(false)}>
-              {done ? 'Close' : 'Cancel'}
-            </Button>
-            {!done && (
-              <Button
-                type="submit"
-                form={formId}
-                variant={tone === 'bad' ? 'destructive' : 'default'}
-                disabled={pending}
-              >
-                {pending ? 'Working…' : (confirmLabel ?? label)}
-              </Button>
-            )}
-          </div>
-        }
+        confirmLabel={confirmLabel ?? label}
+        {...(tone !== undefined && { tone })}
+        hidden={hidden}
+        wide={wide}
       >
-        <form
-          id={formId}
-          className="flex flex-col gap-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const data = new FormData(event.currentTarget);
-            startTransition(() => submit(data));
-          }}
-        >
-          <input type="hidden" name="idempotencyKey" value={key} />
-          {Object.entries(hidden).map(([name, value]) => (
-            <input key={name} type="hidden" name={name} value={value} />
-          ))}
-          {!done && children}
-          {state.error !== undefined && (
-            <Alert tone="danger" live="alert">
-              {state.error}
-            </Alert>
-          )}
-          {done && (
-            <Alert tone="success" live="status">
-              {state.message}
-            </Alert>
-          )}
-        </form>
-      </Dialog>
+        {children}
+      </ActionDialog>
     </>
   );
 }
+
+/**
+ * The dialog behind a button or a menu item: says what will happen, holds the choices, and sends
+ * the form from there. Opened and closed by its owner. With no `action` it only shows (a list).
+ */
+export function ActionDialog({
+  open,
+  onClose,
+  action,
+  title,
+  description,
+  confirmLabel,
+  tone,
+  hidden = {},
+  wide = false,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  action?: Action;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  tone?: 'good' | 'bad';
+  hidden?: Readonly<Record<string, string | number>>;
+  wide?: boolean;
+  children?: ReactNode;
+}): ReactNode {
+  const [state, submit, pending] = useActionState(action ?? noAction, {});
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  useEffect(() => {
+    if (state.message !== undefined && state.error === undefined) setKey(crypto.randomUUID());
+  }, [state]);
+  const done = state.message !== undefined && state.error === undefined;
+  const formId = `qa-${key}`;
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title={title}
+      description={description}
+      {...(wide && { className: 'max-w-3xl' })}
+      footer={
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>
+            {done || action === undefined ? 'Close' : 'Cancel'}
+          </Button>
+          {!done && action !== undefined && (
+            <Button
+              type="submit"
+              form={formId}
+              variant={tone === 'bad' ? 'destructive' : 'default'}
+              disabled={pending}
+            >
+              {pending ? 'Working…' : (confirmLabel ?? 'Save')}
+            </Button>
+          )}
+        </div>
+      }
+    >
+      <form
+        id={formId}
+        className="flex max-h-[65vh] flex-col gap-3 overflow-y-auto"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (action === undefined) return;
+          const data = new FormData(event.currentTarget);
+          startTransition(() => submit(data));
+        }}
+      >
+        <input type="hidden" name="idempotencyKey" value={key} />
+        {Object.entries(hidden).map(([name, value]) => (
+          <input key={name} type="hidden" name={name} value={value} />
+        ))}
+        {!done && children}
+        {state.error !== undefined && (
+          <Alert tone="danger" live="alert">
+            {state.error}
+          </Alert>
+        )}
+        {done && (
+          <Alert tone="success" live="status">
+            {state.message}
+          </Alert>
+        )}
+      </form>
+    </Dialog>
+  );
+}
+
+const noAction: Action = () => Promise.resolve({});
 
 /** A choice of term lengths, as a row of segments. */
 export function LengthChoice({

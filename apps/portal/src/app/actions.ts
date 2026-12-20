@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 
 import { ApiError, apiSend } from '@/lib/api';
-import { formString } from '@/lib/format';
+import { formString, toMinor } from '@/lib/format';
 import { FormInputError } from '@/lib/forms';
 import { readApps } from '@/lib/customer-setup';
 import { readTerms } from '@/lib/plan-catalogue';
@@ -108,19 +108,6 @@ export const setUpCustomer = action(async (data, key) => {
   redirect(`/customers/${result.customerId}?done=${setupNotice(result)}`);
 });
 
-export const addApps = action(async (data, key) => {
-  const customerId = required(data, 'customerId');
-  const apps = readApps(data);
-  if (apps.length === 0) throw new FormInputError('Tick at least one app to add.');
-  const result = await apiSend<{ tenants: unknown[]; onboardings: unknown[] }>(
-    'POST',
-    `/admin/customers/${customerId}/apps`,
-    { apps },
-    key,
-  );
-  redirect(`/customers/${customerId}?done=${setupNotice(result)}`);
-});
-
 // --- A School tenant for a customer (School walkthrough H-1), on the customer's page like Docs and Work
 
 export const retryNewSchool = action(async (data, key) => {
@@ -202,11 +189,11 @@ export const issueCredential = action(async (data, key) => {
   if (issued.delivered !== undefined) {
     // Written straight to the deployment's AWS secret; nobody sees or copies it.
     return {
-      message: `Credential stored in AWS secret ${issued.delivered.secretName} (version ${issued.delivered.versionId.slice(0, 8)}). The product uses it from its next start. Revoke the old credential once it does.`,
+      message: `Key stored in AWS secret ${issued.delivered.secretName} (version ${issued.delivered.versionId.slice(0, 8)}). The app uses it from its next start. Withdraw the old key once it does.`,
     };
   }
   return {
-    message: 'Copy this credential now. It is not stored and cannot be shown again.',
+    message: 'Copy this key now. It is not stored and cannot be shown again.',
     secret: issued.token,
   };
 });
@@ -214,82 +201,10 @@ export const issueCredential = action(async (data, key) => {
 export const revokeCredential = action(async (data, key) => {
   await apiSend('POST', `/admin/credentials/${required(data, 'credentialId')}/revoke`, {}, key);
   revalidatePath('/deployments');
-  return { message: 'Credential revoked. The deployment is refused from its next request.' };
+  return { message: 'Key withdrawn. The app server is refused from its next request.' };
 });
 
 // --- Plans --------------------------------------------------------------------------------------
-
-/** Price, billing period, trial and grace, as the API takes them. */
-const commercialTerms = (data: FormData) => ({
-  priceMinor: optionalNumber(data, 'priceMinor') ?? null,
-  currency: formString(data, 'currency')?.toUpperCase() ?? null,
-  billingPeriod: formString(data, 'billingPeriod') ?? null,
-  trialDays: optionalNumber(data, 'trialDays') ?? 0,
-  graceDays: optionalNumber(data, 'graceDays') ?? 14,
-});
-
-/**
- * A plan and its first draft version, in one form. The terms are read before anything is sent, so
- * a mistake in them creates nothing. The version's call carries its own key derived from the form's,
- * so a retry after a failed version replays the plan and tries the version again.
- */
-export const createPlan = action(async (data, key) => {
-  const product = required(data, 'product');
-  const terms = { ...readTerms(product, data), ...commercialTerms(data) };
-  const plan = await apiSend<{ id: string }>(
-    'POST',
-    '/admin/plans',
-    {
-      product,
-      code: required(data, 'code'),
-      name: required(data, 'name'),
-      ...(formString(data, 'description') !== undefined && {
-        description: formString(data, 'description'),
-      }),
-    },
-    key,
-  );
-  try {
-    await apiSend(
-      'POST',
-      `/admin/plans/${plan.id}/versions`,
-      terms,
-      key === undefined ? undefined : `${key}-v1`,
-    );
-  } catch (error) {
-    // The plan exists now: say so, so the operator finishes it on its page instead of making it twice.
-    if (!(error instanceof ApiError)) throw error;
-    revalidatePath('/plans');
-    return {
-      error: `The plan was created, but its first version was not: ${error.message} Open the plan in the list above and draft its version there.`,
-    };
-  }
-  redirect(`/plans/${plan.id}`);
-});
-
-export const draftVersion = action(async (data, key) => {
-  const planId = required(data, 'planId');
-  await apiSend(
-    'POST',
-    `/admin/plans/${planId}/versions`,
-    { ...readTerms(required(data, 'product'), data), ...commercialTerms(data) },
-    key,
-  );
-  revalidatePath(`/plans/${planId}`);
-  return { message: 'Draft version created. Publish it to sell it.' };
-});
-
-export const publishVersion = action(async (data, key) => {
-  await apiSend('POST', `/admin/plan-versions/${required(data, 'versionId')}/publish`, {}, key);
-  revalidatePath(`/plans/${required(data, 'planId')}`);
-  return { message: 'Published. Its terms are now frozen.' };
-});
-
-export const retireVersion = action(async (data, key) => {
-  await apiSend('POST', `/admin/plan-versions/${required(data, 'versionId')}/retire`, {}, key);
-  revalidatePath(`/plans/${required(data, 'planId')}`);
-  return { message: 'Retired. Existing subscribers keep it; it can no longer be sold.' };
-});
 
 // --- Subscriptions -----------------------------------------------------------------------------
 
@@ -377,18 +292,6 @@ export const revokeLicence = action(async (data, key) => {
     message:
       'Revocation recorded. An offline installation applies it once it receives the new revocation list.',
   };
-});
-
-export const registerInstallation = action(async (data, key) => {
-  const tenantLinkId = required(data, 'tenantLinkId');
-  await apiSend(
-    'POST',
-    `/admin/tenants/${tenantLinkId}/installations`,
-    { installationRef: required(data, 'installationRef') },
-    key,
-  );
-  revalidatePath(`/customers/${required(data, 'customerId')}`);
-  return { message: 'Installation registered.' };
 });
 
 export const activate = action(async (data, key) => {
@@ -542,3 +445,224 @@ export const createCustomer = action(async (data, key) => {
         : 'ready';
   redirect(`/customers/${result.customerId}?done=${done}`);
 });
+
+/**
+ * Add an app (owner, 20 Dec 2026): the same steps as New customer for a customer who already
+ * exists, sent as one request. Cloud apps join the organisation the customer already has.
+ */
+export const addAppsGuided = action(async (data, key) => {
+  const customerId = required(data, 'customerId');
+  if (!/^[0-9a-f-]{36}$/i.test(customerId)) throw new FormInputError('Unknown customer.');
+  let body: unknown;
+  try {
+    body = JSON.parse(required(data, 'payload'));
+  } catch (error) {
+    if (error instanceof FormInputError) throw error;
+    throw new FormInputError('The form could not be read. Reload the page and try again.');
+  }
+  const result = await apiSend<{ onboardings: unknown[]; ownServer: unknown[] }>(
+    'POST',
+    `/admin/customers/${customerId}/apps`,
+    body,
+    key,
+  );
+  const done =
+    result.ownServer.length > 0
+      ? 'ready-own-server'
+      : result.onboardings.length > 0
+        ? 'added-cloud'
+        : 'apps-added';
+  redirect(`/customers/${customerId}?done=${done}`);
+});
+
+/** "Change plan" on an app card: another plan on sale for the same app. The term stays. */
+export const changePlanTo = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  await apiSend(
+    'POST',
+    `/admin/subscriptions/${id}/plan`,
+    {
+      planVersionId: required(data, 'planVersionId'),
+      expectedVersion: Number(required(data, 'version')),
+    },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Plan changed. The contract end date is the same.' };
+});
+
+/** "Change how they pay": every month (Payment received each month) or once for the contract. */
+export const setPaymentSchedule = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  const schedule = required(data, 'schedule');
+  if (schedule !== 'MONTHLY' && schedule !== 'UPFRONT') throw new FormInputError('Choose how.');
+  await apiSend(
+    'PUT',
+    `/admin/subscriptions/${id}/payment-schedule`,
+    { expectedVersion: Number(required(data, 'version')), schedule },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return {
+    message:
+      schedule === 'MONTHLY'
+        ? 'Saved: they pay every month. Press Payment received each time they pay.'
+        : 'Saved: they pay once for the contract.',
+  };
+});
+
+/**
+ * "End this app": the subscription is cancelled for good. The customer keeps read access and can
+ * export; nothing is deleted. Always with a reason, kept in History.
+ */
+export const endApp = action(async (data, key) => {
+  const id = required(data, 'subscriptionId');
+  const reason = required(data, 'reason');
+  if (reason.length < 3) throw new FormInputError('Say why, in a few words.');
+  await apiSend(
+    'POST',
+    `/admin/subscriptions/${id}/transitions`,
+    { event: 'CANCEL', expectedVersion: Number(required(data, 'version')), reason },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return { message: 'Ended. They can still read and export what they have.' };
+});
+
+/**
+ * "Their server moved" with its own installation ID: the new server is registered and a licence
+ * made for it, so the setup file downloaded next carries it.
+ */
+export const moveServer = action(async (data, key) => {
+  const tenantLinkId = required(data, 'tenantLinkId');
+  const subscriptionId = required(data, 'subscriptionId');
+  const installationRef = required(data, 'installationRef');
+  await apiSend('POST', `/admin/tenants/${tenantLinkId}/installations`, { installationRef }, key);
+  await apiSend(
+    'POST',
+    `/admin/subscriptions/${subscriptionId}/licences`,
+    { installationRef },
+    key === undefined ? undefined : `${key}-licence`,
+  );
+  revalidatePath(backTo(data));
+  return {
+    message: 'New server registered and its licence made: download the setup file and send it.',
+  };
+});
+
+/** "Paste an activation code" from an app card or the own-server list. */
+export const activateCode = action(async (data, key) => {
+  const issued = await apiSend<{ installationRef: string; expiresAt: string }>(
+    'POST',
+    '/admin/activations',
+    { code: required(data, 'code') },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return {
+    message: `Licence made for their server, valid to ${issued.expiresAt.slice(0, 10)}. Download the setup file and send it.`,
+  };
+});
+
+/** "Withdraw a licence" (from Licence history): recorded as revoked, with why. */
+export const withdrawLicence = action(async (data, key) => {
+  await apiSend(
+    'POST',
+    `/admin/licences/${required(data, 'licenceId')}/revoke`,
+    { reason: required(data, 'reason'), category: required(data, 'category') },
+    key,
+  );
+  revalidatePath(backTo(data));
+  return {
+    message:
+      'Withdrawn. A server that is offline stops accepting it once it gets the new list of withdrawn licences.',
+  };
+});
+
+/** "Edit details" of a customer: name, legal name, country and contact email. */
+export const editCustomer = action(async (data, key) => {
+  const id = required(data, 'customerId');
+  const country = formString(data, 'country');
+  await apiSend(
+    'PATCH',
+    `/admin/customers/${id}`,
+    {
+      expectedVersion: Number(required(data, 'version')),
+      name: required(data, 'name'),
+      ...(formString(data, 'legalName') !== undefined && {
+        legalName: formString(data, 'legalName'),
+      }),
+      ...(country !== undefined && { country: country.toUpperCase() }),
+      ...(formString(data, 'contactEmail') !== undefined && {
+        contactEmail: formString(data, 'contactEmail'),
+      }),
+    },
+    key,
+  );
+  revalidatePath(`/customers/${id}`);
+  return { message: 'Saved.' };
+});
+
+/**
+ * "Save and sell" (owner, 20 Dec 2026): a plan's terms changed and on sale at once, in one step.
+ * Customers who bought earlier terms keep them. A new plan is made first when there is none.
+ */
+export const savePlan = action(async (data, key) => {
+  const product = required(data, 'product');
+  const currency = formString(data, 'currency')?.toUpperCase() ?? null;
+  const price = toMinor(formString(data, 'price'), currency);
+  if (Number.isNaN(price)) throw new FormInputError('The price must be a number, like 149.');
+  const terms = {
+    ...readTerms(product, data),
+    priceMinor: price,
+    currency: price === null ? null : currency,
+    billingPeriod: formString(data, 'billingPeriod') ?? null,
+    trialDays: optionalNumber(data, 'trialDays') ?? 0,
+    graceDays: optionalNumber(data, 'graceDays') ?? 14,
+  };
+  let planId = formString(data, 'planId');
+  if (planId === undefined) {
+    const name = required(data, 'name');
+    const plan = await apiSend<{ id: string }>(
+      'POST',
+      '/admin/plans',
+      {
+        product,
+        code: planCode(product, name),
+        name,
+        ...(formString(data, 'description') !== undefined && {
+          description: formString(data, 'description'),
+        }),
+      },
+      key,
+    );
+    planId = plan.id;
+  }
+  await apiSend(
+    'POST',
+    `/admin/plans/${planId}/sell`,
+    terms,
+    key === undefined ? undefined : `${key}-sell`,
+  );
+  revalidatePath('/plans');
+  redirect(`/plans?done=${formString(data, 'planId') === undefined ? 'created' : 'saved'}`);
+});
+
+/** "Stop selling": no new customer can be sold the plan; those who have it keep it. */
+export const stopSelling = action(async (data, key) => {
+  await apiSend('POST', `/admin/plans/${required(data, 'planId')}/stop-selling`, {}, key);
+  revalidatePath('/plans');
+  return { message: 'Not sold any more. Customers who have it keep it.' };
+});
+
+/** A plan's short code, made from its app and name ("Work Business" → "work-business"). */
+function planCode(product: string, name: string): string {
+  const slug = name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  const base = slug.startsWith(product) ? slug : `${product}-${slug}`;
+  return /^[a-z][a-z0-9._-]*$/.test(base) ? base : `${product}-plan`;
+}

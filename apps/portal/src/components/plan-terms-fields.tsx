@@ -2,7 +2,7 @@
 
 import { type ReactNode, useState } from 'react';
 
-import { Alert, Field, Grid, Input, Select } from '@munaxa/ui';
+import { Alert, Field, Grid, Input } from '@munaxa/ui';
 
 import {
   type CatalogueLimit,
@@ -123,98 +123,5 @@ function LimitInput({
         </label>
       </div>
     </Field>
-  );
-}
-
-/** Price, billing, trial and grace for a new version. Shared by New plan and Draft a new version. */
-export function PlanCommercialFields(): ReactNode {
-  return (
-    <Grid cols={{ base: 1, md: 3 }}>
-      <Field
-        label="List price (minor units)"
-        htmlFor="priceMinor"
-        hint="Informational, nothing here charges. In the smallest unit: 1 JOD = 1000, 1 USD = 100."
-      >
-        <Input
-          id="priceMinor"
-          name="priceMinor"
-          type="number"
-          min={0}
-          step={1}
-          inputMode="numeric"
-        />
-      </Field>
-      <Field label="Currency" htmlFor="currency">
-        <Select id="currency" name="currency" defaultValue="JOD">
-          <option value="JOD">JOD</option>
-          <option value="USD">USD</option>
-          <option value="EUR">EUR</option>
-          <option value="">None</option>
-        </Select>
-      </Field>
-      <Field label="Billing period" htmlFor="billingPeriod">
-        <Select id="billingPeriod" name="billingPeriod" defaultValue="YEARLY">
-          <option value="MONTHLY">Monthly</option>
-          <option value="YEARLY">Yearly</option>
-          <option value="">Bespoke term</option>
-        </Select>
-      </Field>
-      <Field label="Trial days" htmlFor="trialDays">
-        <Input
-          id="trialDays"
-          name="trialDays"
-          type="number"
-          min={0}
-          max={365}
-          step={1}
-          defaultValue="0"
-        />
-      </Field>
-      <Field label="Grace days" htmlFor="graceDays">
-        <Input
-          id="graceDays"
-          name="graceDays"
-          type="number"
-          min={0}
-          max={180}
-          step={1}
-          defaultValue="14"
-        />
-      </Field>
-    </Grid>
-  );
-}
-
-/** New plan: the product picked first, then that product's features and limits. */
-export function NewPlanFields(): ReactNode {
-  const [product, setProduct] = useState('work');
-  return (
-    <div className="flex flex-col gap-3">
-      <Field label="Product" htmlFor="product" required>
-        <Select
-          id="product"
-          name="product"
-          required
-          value={product}
-          onChange={(e) => setProduct(e.currentTarget.value)}
-        >
-          <option value="work">Munaxa Work</option>
-          <option value="docs">Munaxa Docs</option>
-          <option value="school">Munaxa School</option>
-        </Select>
-      </Field>
-      <Field label="Name" htmlFor="name" hint="What you call it, e.g. Work Business" required>
-        <Input id="name" name="name" required maxLength={200} />
-      </Field>
-      <Field label="Code" htmlFor="code" hint="Short lowercase id, e.g. business" required>
-        <Input id="code" name="code" required pattern="[a-z][a-z0-9._\-]*" maxLength={64} />
-      </Field>
-      <Field label="Description" htmlFor="description">
-        <Input id="description" name="description" maxLength={2000} />
-      </Field>
-      {/* `key` redraws the pickers when the product changes, so no other product's keys are sent. */}
-      <PlanTermsFields key={product} product={product} />
-      <PlanCommercialFields />
-    </div>
   );
 }

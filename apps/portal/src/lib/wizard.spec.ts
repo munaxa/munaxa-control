@@ -24,7 +24,7 @@ const plan = (product: string, id: string, trialDays = 30): Plan => ({
       state: 'PUBLISHED',
       features: [],
       limits: {},
-      priceMinor: 14900,
+      priceMinor: 149_000,
       currency: 'JOD',
       billingPeriod: 'MONTHLY',
       trialDays,
@@ -159,5 +159,79 @@ describe('New customer steps', () => {
         },
       },
     ]);
+  });
+});
+
+describe('Change plan', () => {
+  it('offers the newest terms of every other plan of the same app', async () => {
+    const { changeCards } = await import('./wizard');
+    const v = (id: string, version: number, state: 'PUBLISHED' | 'RETIRED' | 'DRAFT') => ({
+      id,
+      planId: 'p',
+      version,
+      state,
+      features: [],
+      limits: {},
+      priceMinor: null,
+      currency: null,
+      billingPeriod: 'MONTHLY' as const,
+      trialDays: 0,
+      graceDays: 14,
+      publishedAt: null,
+    });
+    const plans = [
+      {
+        id: 'a',
+        product: 'work',
+        code: 'a',
+        name: 'Work A',
+        description: null,
+        versions: [v('a1', 1, 'PUBLISHED'), v('a2', 2, 'PUBLISHED'), v('a3', 3, 'DRAFT')],
+      },
+      {
+        id: 'b',
+        product: 'work',
+        code: 'b',
+        name: 'Work B',
+        description: null,
+        versions: [v('b1', 1, 'RETIRED'), v('b2', 2, 'PUBLISHED')],
+      },
+      {
+        id: 'c',
+        product: 'docs',
+        code: 'c',
+        name: 'Docs C',
+        description: null,
+        versions: [v('c1', 1, 'PUBLISHED')],
+      },
+    ];
+    expect(changeCards(plans, 'work', 'b2').map((c) => [c.id, c.name])).toEqual([['a2', 'Work A']]);
+    expect(changeCards(plans, 'work', 'a1').map((c) => c.id)).toEqual(['a2', 'b2']);
+  });
+});
+
+describe('Add an app', () => {
+  it('joins the cloud apps to the organisation the customer has, never an own-server one', async () => {
+    const { addBody, addState, stepsFor } = await import('./wizard');
+    const add = {
+      customerId: 'c1',
+      customerName: 'Petra Logistics',
+      organisation: 'petra',
+      held: [],
+    };
+    expect(addState(add).admin.organisation).toBe('petra');
+    const apps = addBody(petra(), add).apps;
+    expect(apps.find((a) => a['product'] === 'work')).toMatchObject({
+      organisation: 'petra',
+      existingOrganisation: true,
+    });
+    expect(apps.find((a) => a['product'] === 'docs')).not.toHaveProperty('existingOrganisation');
+    expect(stepsFor(true).map((s) => s.label)).not.toContain('Customer');
+  });
+
+  it('makes a new organisation when the customer has none', async () => {
+    const { addBody } = await import('./wizard');
+    const add = { customerId: 'c1', customerName: 'Petra', organisation: null, held: [] };
+    expect(addBody(petra(), add).apps.some((a) => 'existingOrganisation' in a)).toBe(false);
   });
 });

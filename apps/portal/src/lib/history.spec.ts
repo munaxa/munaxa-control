@@ -33,6 +33,13 @@ describe('History', () => {
       ),
     ).toBe('Work payment received for 1 month, paid until 2027-01-01, resumed');
     expect(historySentence(event('something.new'))).toBe('Work something.new');
+    expect(
+      historySentence(event('control.subscription.payment_schedule_set', { to: 'MONTHLY' })),
+    ).toBe('Work now pays every month');
+    expect(historySentence(event('licensing.subscription.transitioned', { event: 'CANCEL' }))).toBe(
+      'Work ended for good',
+    );
+    expect(historySentence(event('licensing.license.revoked'))).toBe('Work licence withdrawn');
   });
 
   it('says You, Staff, or Munaxa for an app', () => {

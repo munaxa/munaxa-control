@@ -9,14 +9,9 @@ import { accessToken, operatorFrom } from '@/lib/session';
 import type { Deployment, Plan } from '@/lib/types';
 import { planCards } from '@/lib/wizard';
 
-export const metadata = { title: 'New customer' };
+import { CLOUD_SETUP_READY } from '@/lib/cloud-setup';
 
-/**
- * The apps whose cloud servers make a new customer's space when Control asks (they poll
- * `/products/<app>/onboardings`): School (since 29 Nov), Work (`WORK_CLOUD_SETUP`) and Docs (the
- * `docs-cloud-setup` task, Docs ADR-0027), both 17 Dec 2026. An app missing here would wait forever.
- */
-const CLOUD_SETUP_READY: readonly string[] = ['school', 'work', 'docs'];
+export const metadata = { title: 'New customer' };
 
 /**
  * The way in (owner's mockups, 17 Dec 2026): five short steps, and nothing is made until the last

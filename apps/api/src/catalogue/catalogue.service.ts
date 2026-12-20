@@ -286,6 +286,106 @@ export class CatalogueService {
     });
   }
 
+  /**
+   * "Save and sell" (20 Dec 2026): new terms for a plan, on sale at once, in one transaction. A new
+   * version is made and published, and the plan's other published versions are retired, so only the
+   * new terms are sold. Customers who bought earlier terms keep them: their subscriptions still
+   * point at the version they bought. Each step is audited as the separate buttons are.
+   */
+  sell(principal: Principal, planId: string, terms: PlanVersionTerms, requestId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const plan = await tx.plan.findUnique({ where: { id: planId } });
+      if (plan === null) throw notFound('The plan');
+      const latest = await tx.planVersion.findFirst({
+        where: { planId },
+        orderBy: { version: 'desc' },
+      });
+      const now = this.clock.now();
+      const version = await tx.planVersion.create({
+        data: {
+          id: newId(),
+          planId,
+          version: (latest?.version ?? 0) + 1,
+          ...this.termsData(terms),
+          state: 'PUBLISHED',
+          publishedAt: now,
+          createdBy: actorOf(principal),
+        },
+      });
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.PLAN_VERSION_DRAFTED,
+          product: plan.product,
+          payload: { planId, planVersionId: version.id, version: version.version },
+        },
+        requestId,
+      );
+      await this.audit.record(
+        tx,
+        principal,
+        {
+          action: AuditAction.PLAN_PUBLISHED,
+          product: plan.product,
+          payload: { planVersionId: version.id, version: version.version },
+        },
+        requestId,
+      );
+      const earlier = await tx.planVersion.findMany({
+        where: { planId, state: 'PUBLISHED', id: { not: version.id } },
+      });
+      for (const old of earlier) {
+        await tx.planVersion.update({
+          where: { id: old.id },
+          data: { state: 'RETIRED', retiredAt: now },
+        });
+        await this.audit.record(
+          tx,
+          principal,
+          {
+            action: AuditAction.PLAN_RETIRED,
+            product: plan.product,
+            payload: { planVersionId: old.id, version: old.version, replacedBy: version.id },
+          },
+          requestId,
+        );
+      }
+      // An unpublished draft left from the old way would never be sold now: it stays a draft.
+      return version;
+    });
+  }
+
+  /** "Stop selling": every published version of the plan retired. Subscribers keep theirs. */
+  stopSelling(principal: Principal, planId: string, requestId?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const plan = await tx.plan.findUnique({ where: { id: planId } });
+      if (plan === null) throw notFound('The plan');
+      const published = await tx.planVersion.findMany({ where: { planId, state: 'PUBLISHED' } });
+      if (published.length === 0) {
+        throw conflict('INVALID_TRANSITION', 'This plan is not on sale.');
+      }
+      const now = this.clock.now();
+      for (const v of published) {
+        await tx.planVersion.update({
+          where: { id: v.id },
+          data: { state: 'RETIRED', retiredAt: now },
+        });
+        await this.audit.record(
+          tx,
+          principal,
+          {
+            action: AuditAction.PLAN_RETIRED,
+            product: plan.product,
+            payload: { planVersionId: v.id, version: v.version },
+          },
+          requestId,
+        );
+      }
+      return { planId, retired: published.length };
+    });
+  }
+
   updateDraft(
     principal: Principal,
     versionId: string,

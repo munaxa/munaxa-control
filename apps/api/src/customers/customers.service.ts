@@ -1,12 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+
+import { effectiveStatus } from '@munaxa/licensing';
 
 import { AuditAction, AuditService } from '../audit/audit.service';
 import type { Principal } from '../auth/principal';
 import { actorOf } from '../auth/principal';
+import { CLOCK, type Clock } from '../core/clock';
 import { conflict, invalid, notFound } from '../core/errors';
 import { newId } from '../core/ids';
 import { PrismaService, type Transaction } from '../core/prisma.service';
 import type { Product } from '../core/products';
+import { paymentStateOf, termOf } from '../subscriptions/subscriptions.service';
 import { TenantSightingsService } from './tenant-sightings.service';
 
 export interface CustomerInput {
@@ -31,16 +36,23 @@ export class CustomersService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(TenantSightingsService) private readonly sightings: TenantSightingsService,
+    @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
-  list(query: {
+  /**
+   * The Customers list: each customer with its apps and how each stands (paid, trial, late,
+   * paused, ending), filtered by one of the chips (20 Dec 2026), and how many match each chip.
+   * Read-only.
+   */
+  async list(query: {
     search?: string | undefined;
     status?: string | undefined;
+    show?: CustomerFilter | undefined;
     limit: number;
     offset: number;
   }) {
-    const where = {
-      ...(query.status !== undefined && { status: query.status }),
+    const now = this.clock.now();
+    const searched: Prisma.CustomerWhereInput = {
       ...(query.search !== undefined &&
         query.search.trim() !== '' && {
           OR: [
@@ -51,16 +63,83 @@ export class CustomersService {
           ],
         }),
     };
-    return this.prisma.$transaction([
+    const where: Prisma.CustomerWhereInput = {
+      ...searched,
+      ...(query.status !== undefined && { status: query.status }),
+      ...(query.show !== undefined && filterWhere(query.show, now)),
+    };
+    const [items, total, active, ...counts] = await this.prisma.$transaction([
       this.prisma.customer.findMany({
         where,
         orderBy: { name: 'asc' },
         skip: query.offset,
         take: query.limit,
-        include: { _count: { select: { tenants: true } } },
+        include: {
+          _count: { select: { tenants: true } },
+          tenants: {
+            orderBy: { createdAt: 'asc' },
+            select: {
+              id: true,
+              product: true,
+              deploymentType: true,
+              subscriptions: {
+                where: { status: { not: 'CANCELLED' } },
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: {
+                  id: true,
+                  status: true,
+                  startsAt: true,
+                  trialEndsAt: true,
+                  expiresAt: true,
+                  graceUntil: true,
+                  cancelledAt: true,
+                  paymentSchedule: true,
+                  paidUntil: true,
+                },
+              },
+            },
+          },
+        },
       }),
       this.prisma.customer.count({ where }),
+      this.prisma.customer.count({ where: { ...searched, status: 'ACTIVE' } }),
+      ...CUSTOMER_FILTERS.map((f) =>
+        this.prisma.customer.count({ where: { ...searched, ...filterWhere(f, now) } }),
+      ),
     ]);
+    return {
+      items: items.map(({ tenants, ...customer }) => ({
+        ...customer,
+        apps: tenants.map((t) => {
+          const s = t.subscriptions[0];
+          const payment = s === undefined ? null : paymentStateOf(s, now);
+          return {
+            tenantLinkId: t.id,
+            product: t.product,
+            where: t.deploymentType === 'ON_PREMISES' ? 'OWN_SERVER' : 'CLOUD',
+            subscription:
+              s === undefined
+                ? null
+                : {
+                    id: s.id,
+                    status: effectiveStatus(termOf(s), now),
+                    paymentSchedule: s.paymentSchedule,
+                    paidUntil: s.paidUntil?.toISOString() ?? null,
+                    late: payment?.late ?? false,
+                    daysLate: payment?.daysLate ?? 0,
+                    trialEndsAt: s.trialEndsAt?.toISOString() ?? null,
+                    expiresAt: s.expiresAt?.toISOString() ?? null,
+                  },
+          };
+        }),
+      })),
+      total,
+      counts: {
+        active,
+        ...Object.fromEntries(CUSTOMER_FILTERS.map((f, i) => [f, counts[i] ?? 0])),
+      },
+    };
   }
 
   async get(id: string) {
@@ -306,5 +385,55 @@ export class CustomersService {
       skip: query.offset,
       take: query.limit,
     });
+  }
+}
+
+/** The chips on the Customers list (20 Dec 2026). */
+export const CUSTOMER_FILTERS = [
+  'late',
+  'trial',
+  'ending',
+  'paused',
+  'own-server',
+  'closed',
+] as const;
+export type CustomerFilter = (typeof CUSTOMER_FILTERS)[number];
+
+const DAY = 86_400_000;
+
+/** Which customers a chip keeps, read from the stored records (the sweep keeps them current). */
+function filterWhere(filter: CustomerFilter, now: Date): Prisma.CustomerWhereInput {
+  const live = { status: { notIn: ['CANCELLED'] } };
+  // Every chip but Closed is about the customers still served.
+  const anySubscription = (where: Prisma.SubscriptionWhereInput): Prisma.CustomerWhereInput => ({
+    status: 'ACTIVE',
+    tenants: { some: { subscriptions: { some: { ...live, ...where } } } },
+  });
+  switch (filter) {
+    case 'late':
+      // A monthly payment not recorded in time, as on Home; a trial or a paused app is not late.
+      return anySubscription({
+        OR: [
+          {
+            paymentSchedule: 'MONTHLY',
+            paidUntil: { lt: now },
+            status: { notIn: ['CANCELLED', 'TRIAL', 'SUSPENDED', 'EXPIRED'] },
+          },
+          { status: { in: ['PAST_DUE', 'GRACE_PERIOD'] } },
+        ],
+      });
+    case 'trial':
+      return anySubscription({ status: 'TRIAL' });
+    case 'ending':
+      return anySubscription({
+        status: { in: ['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD'] },
+        expiresAt: { lte: new Date(now.getTime() + 60 * DAY) },
+      });
+    case 'paused':
+      return anySubscription({ status: 'SUSPENDED' });
+    case 'own-server':
+      return { status: 'ACTIVE', tenants: { some: { deploymentType: 'ON_PREMISES' } } };
+    case 'closed':
+      return { status: 'CLOSED' };
   }
 }

@@ -2,7 +2,7 @@
   "name": "munaxa-control",
   "version": "0.1.0",
   "private": true,
-  "description": "Munaxa Control — the Munaxa Group subscription and licensing control plane for Munaxa School, Work and Docs.",
+  "description": "Munaxa Control \u2014 the Munaxa Group subscription and licensing control plane for Munaxa School, Work and Docs.",
   "license": "UNLICENSED",
   "packageManager": "pnpm@10.33.0",
   "engines": {
@@ -47,7 +47,8 @@
       "postcss": "^8.5.25",
       "effect": "^3.22.1",
       "cross-spawn": "^7.1.2",
-      "vite": "^7.3.8"
+      "vite": "^7.3.8",
+      "semver@7": "^7.8.6"
     }
   },
   "dependencies": {

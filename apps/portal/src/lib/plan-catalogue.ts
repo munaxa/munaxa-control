@@ -161,7 +161,7 @@ export const PLAN_CATALOGUE: Readonly<Record<string, ProductCatalogue>> = {
   school: {
     alwaysIncluded:
       'Admissions, students, attendance, finance, academics, timetable, communication, reports, the parent portal and the student app.',
-    note: 'School switches Bus tracking off when a plan leaves it out. It records the other features on the plan but does not yet switch them off. The limits below are enforced.',
+    note: 'School switches Bus tracking, Recruitment, Performance reviews and Staff training off when a plan leaves them out; with them in the plan, the school still switches each one on itself. It records the other features on the plan but does not yet switch them off. The limits below are enforced.',
     features: [
       {
         key: 'api',
@@ -228,6 +228,23 @@ export const PLAN_CATALOGUE: Readonly<Record<string, ProductCatalogue>> = {
         name: 'Bus tracking',
         description:
           "Live bus tracking, the Munaxa Driver app and the parents' Bus tab. Without it the school cannot use buses.",
+      },
+      {
+        key: 'recruitment',
+        name: 'Recruitment',
+        description:
+          'Job postings, applicants, interviews and hiring. Off until the school switches it on.',
+      },
+      {
+        key: 'performance',
+        name: 'Performance reviews',
+        description: 'Review cycles, staff reviews and goals. Off until the school switches it on.',
+      },
+      {
+        key: 'training',
+        name: 'Staff training',
+        description:
+          'Training courses and staff training records. Off until the school switches it on.',
       },
     ],
     limits: [

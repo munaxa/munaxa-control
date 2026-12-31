@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@munaxa/icons": "^1.1.1",
-    "@munaxa/platform": "^1.7.0",
+    "@munaxa/platform": "^1.11.1",
     "@munaxa/theme": "^1.1.1",
     "@munaxa/ui": "^1.1.1",
     "next": "^15.5.29",

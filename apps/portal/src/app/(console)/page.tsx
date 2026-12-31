@@ -6,6 +6,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  CountUp,
   Grid,
   Page,
   PageHeader,
@@ -65,10 +66,13 @@ export default async function HomePage(): Promise<ReactNode> {
         }
       />
       <Grid cols={{ base: 2, xl: 4 }}>
-        <StatCard label="Customers" value={summary.activeCustomers} />
-        <StatCard label="Paying" value={count(['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD'])} />
-        <StatCard label="On free trial" value={count(['TRIAL'])} />
-        <StatCard label="On their own server" value={summary.ownServerApps} />
+        <StatCard label="Customers" value={<CountUp value={summary.activeCustomers} />} />
+        <StatCard
+          label="Paying"
+          value={<CountUp value={count(['ACTIVE', 'PAST_DUE', 'GRACE_PERIOD'])} />}
+        />
+        <StatCard label="On free trial" value={<CountUp value={count(['TRIAL'])} />} />
+        <StatCard label="On their own server" value={<CountUp value={summary.ownServerApps} />} />
       </Grid>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Card>
